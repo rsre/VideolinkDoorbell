@@ -2,6 +2,12 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
+## [Unreleased]
+
+- Dashboard card 0.13.16 supports `?ring=true` for kiosk automations. It checks
+  for a doorbell press within 10 seconds and avoids replaying a press already
+  heard in the same tab. Existing `ring_timestamp` links still work.
+
 ## [0.14.1] - 2026-12-28
 
 - Dashboard card 0.13.15 accepts an encoded `ring_timestamp` in the kiosk

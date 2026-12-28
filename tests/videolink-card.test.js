@@ -376,18 +376,69 @@ test("popup playback requires an explicit matching fresh ring timestamp", (t) =>
   assert.equal(mismatch.rings, 0);
 });
 
-test("a kiosk URL accepts only its fresh ring, once per tab, and keeps listening", (t) => {
-  const env = keyboardEnvironment(t);
+function kioskUrlEnvironment(t) {
   const storage = new Map();
+  const env = keyboardEnvironment(t);
   window.sessionStorage = { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) };
-  const now = new Date().toISOString().replace("Z", "+00:00");
-  const stale = new Date(Date.now() - 60000).toISOString();
-  const open = (timestamp, state, type = "ring") => {
-    window.location = { search: "?kiosk=1&ring_timestamp=" + encodeURIComponent(timestamp) };
-    const card = kioskDoorbell(env);
+  let card;
+  return (search, state, type = "ring") => {
+    card?.disconnectedCallback();
+    window.location = { search };
+    card = kioskDoorbell(env);
     card.update(state, type);
     return card;
   };
+}
+
+test("ring=true plays only a fresh paired press and remembers later live presses across reloads", (t) => {
+  const open = kioskUrlEnvironment(t);
+  const url = "?kiosk=1&ring=true";
+  const now = new Date().toISOString();
+  const next = new Date(Date.parse(now) + 1000).toISOString();
+  assert.equal(open("?ring=false", now).rings, 0);
+  assert.equal(open(url, "unknown").rings, 0);
+  assert.equal(open(url, "unavailable").rings, 0);
+  assert.equal(open(url, new Date(Date.now() - 15000).toISOString()).rings, 0);
+  assert.equal(open(url, now, "motion").rings, 0);
+  assert.equal(open(url + "&ring_timestamp=invalid", now).rings, 0);
+  assert.equal(open(url, now).rings, 1);
+  const reloaded = open(url, now);
+  assert.equal(reloaded.rings, 0);
+  reloaded.update(next);
+  reloaded.update(next);
+  assert.equal(reloaded.rings, 1);
+  assert.equal(open(url, next).rings, 0);
+});
+
+test("navigation with ring=true does not replay a press heard on the plain dashboard", (t) => {
+  const open = kioskUrlEnvironment(t);
+  const now = new Date().toISOString();
+  const card = open("", "unknown");
+  card.update(now);
+  assert.equal(card.rings, 1);
+  assert.equal(open("?ring=true", now).rings, 0);
+});
+
+test("ring=true is removed on playback when session storage is disabled", (t) => {
+  const env = keyboardEnvironment(t);
+  window.location = new URL("https://example.test/doorbell?kiosk=1&ring=true#view");
+  window.history = { replaceState: (_, __, url) => { window.location = url; } };
+  const now = new Date().toISOString();
+  const card = kioskDoorbell(env);
+  card.update(now);
+  assert.equal(card.rings, 1);
+  assert.equal(window.location.href, "https://example.test/doorbell?kiosk=1#view");
+  const reloaded = kioskDoorbell(env);
+  reloaded.update(now);
+  assert.equal(reloaded.rings, 0);
+});
+
+test("a kiosk URL accepts only its fresh ring, once per tab, and keeps listening", (t) => {
+  const openUrl = kioskUrlEnvironment(t);
+  const now = new Date().toISOString().replace("Z", "+00:00");
+  const stale = new Date(Date.now() - 60000).toISOString();
+  const open = (timestamp, state, type) =>
+    openUrl("?kiosk=1&ring_timestamp=" + encodeURIComponent(timestamp), state, type);
   assert.equal(open(stale, stale).rings, 0);
   assert.equal(open(now, stale).rings, 0);
   assert.equal(open(now, now, "motion").rings, 0);

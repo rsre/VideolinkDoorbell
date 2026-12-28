@@ -1,4 +1,4 @@
-const CARD_VERSION = "0.13.15";
+const CARD_VERSION = "0.13.16";
 
 class VideolinkDoorbellCard extends HTMLElement {
   constructor() {
@@ -75,7 +75,7 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._ringRegistry = undefined;
     this._ringEntity = undefined;
     this._lastRingTime = undefined;
-    this._handledOpeningRing = undefined;
+    this._handledRingTime = undefined;
     this._cancelOpeningRing = undefined;
     this._ringContext = undefined;
     this._ringNotice = "";
@@ -397,12 +397,14 @@ class VideolinkDoorbellCard extends HTMLElement {
     const rect = this.getBoundingClientRect();
     if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= window.innerHeight
       || rect.right <= 0 || rect.left >= window.innerWidth) return;
-    if (!initial || this._consumeOpeningRing(event.state, time)) this._playRing();
+    if (this._consumeRing(event.state, time)) this._playRing();
   }
 
   _matchesOpeningRing(timestamp, time) {
-    const requested = this._config.ring_timestamp ?? new URLSearchParams(window.location?.search).get("ring_timestamp");
-    return requested === timestamp && this._handledOpeningRing !== time && Math.abs(Date.now() - time) <= 10000;
+    if (this._handledRingTime === time || Math.abs(Date.now() - time) > 10000) return false;
+    const params = new URLSearchParams(window.location?.search);
+    const requested = this._config.ring_timestamp ?? params.get("ring_timestamp");
+    return requested != null ? requested === timestamp : params.get("ring") === "true";
   }
 
   _waitForKioskDisplay(timestamp, time) {
@@ -412,7 +414,7 @@ class VideolinkDoorbellCard extends HTMLElement {
       cancel();
       if (!this.isConnected || document.hidden || this._lastRingTime !== time
         || !this._matchesOpeningRing(timestamp, time)) return;
-      if (this._consumeOpeningRing(timestamp, time)) this._playRing();
+      if (this._consumeRing(timestamp, time)) this._playRing();
     });
     const cancel = () => {
       observer.disconnect();
@@ -424,21 +426,26 @@ class VideolinkDoorbellCard extends HTMLElement {
     observer.observe(this);
   }
 
-  _consumeOpeningRing(timestamp, time) {
+  _consumeRing(timestamp, time) {
     if (this._config.ring_timestamp == null) {
-      // Remember the press across reloads in this tab without changing the kiosk URL.
+      // A live press can reach the card before the automation navigates to it.
+      // Remember both paths in this tab so a navigation or reload stays silent.
       try {
         const key = `videolink:last-url-ring:${this._ringEntity}`;
         if (window.sessionStorage.getItem(key) === timestamp) return false;
         window.sessionStorage.setItem(key, timestamp);
       } catch {
         // Storage may be disabled. Consume the parameter in this history entry.
-        const url = new URL(window.location.href);
-        url.searchParams.delete("ring_timestamp");
-        window.history.replaceState(window.history.state, "", url);
+        const params = new URLSearchParams(window.location?.search);
+        if (params.get("ring") === "true" || params.has("ring_timestamp")) {
+          const url = new URL(window.location.href);
+          if (params.get("ring") === "true") url.searchParams.delete("ring");
+          url.searchParams.delete("ring_timestamp");
+          window.history.replaceState(window.history.state, "", url);
+        }
       }
     }
-    this._handledOpeningRing = time;
+    this._handledRingTime = time;
     return true;
   }
 

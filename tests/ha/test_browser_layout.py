@@ -138,7 +138,10 @@ async def test_kiosk_rings_only_on_live_doorbell_presses(hass, entry_runtime, se
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_kiosk_url_plays_triggering_press_once_across_reload(hass, entry_runtime, sections_dashboard):
+@pytest.mark.parametrize("parameter", ["ring", "ring_timestamp"])
+async def test_kiosk_url_plays_triggering_press_once_across_reload(
+    hass, entry_runtime, sections_dashboard, parameter,
+):
     entry, _, host = entry_runtime
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -156,7 +159,8 @@ async def test_kiosk_url_plays_triggering_press_once_across_reload(hass, entry_r
         host.baichuan.register_callback.call_args.args[1]()
         stamp = hass.states.get(entities["event"]).state
         page = sections_dashboard
-        url = page.url.rsplit("/", 1)[0] + "/doorbell?" + urlencode({"ring_timestamp": stamp})
+        query = urlencode({parameter: "true" if parameter == "ring" else stamp})
+        url = page.url.rsplit("/", 1)[0] + "/doorbell?" + query
         await page.goto(url)
         card = page.locator("videolink-doorbell")
         await card.evaluate("card => { window.kiosk = card; }", timeout=5000)
