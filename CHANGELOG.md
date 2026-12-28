@@ -2,22 +2,21 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
-## [Unreleased]
+## [0.14.0] - 2026-12-28
 
-- Dashboard card 0.13.14 plays a 10-second melody once per new doorbell
-  press while the kiosk is visible. Manual opens stay silent. A popup
-  automation can pass the triggering event timestamp with `ring_timestamp`.
-- Update the dashboard card to 0.13.12. Stop late microphone tracks after a
-  quick release and second press, retry rejected WebRTC offers, and restore
-  the stream when returning to a tab during cleanup.
-- Preserve refreshed camera sessions when older requests fail concurrently.
-- Align the baseline Bluetooth test dependency with Home Assistant 2026.10.4
-  and update PyAV to 19.0.2 in the test environments.
+- Bundle dashboard card 0.13.14. The visible kiosk plays a 10-second melody
+  once per new doorbell press. Opening the dashboard manually stays silent.
+- Match the camera to its Doorbell event entity automatically or set
+  `ring_entity` explicitly. Popup automations can pass the triggering event
+  timestamp with `ring_timestamp` to play the chime when the popup opens.
 - Support Home Assistant 2026.11's built-in two-way audio control through the
   existing go2rtc RTSP backchannel with either FLV or RTSP video. Reflect
   backchannel registration failures and recovery in the camera capabilities.
-- Document enabling the Labs preview, HTTPS microphone access, and RTSP setup.
-  Keep compatibility with earlier Home Assistant versions and the custom card.
+- Stop late microphone tracks after a quick release and second press, retry
+  rejected WebRTC offers, and restore streaming after a quick tab switch.
+- Preserve refreshed camera sessions when older requests fail concurrently.
+- Align the baseline Bluetooth test dependency with Home Assistant 2026.10.4
+  and update PyAV to 19.0.2 in the test environments.
 
 ## [0.13.0] - 2026-10-27
 
