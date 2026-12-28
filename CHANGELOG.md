@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows Semantic Versionin
 
 ## [Unreleased]
 
+- Update the dashboard card to 0.13.12. Stop late microphone tracks after a
+  quick release and second press, retry rejected WebRTC offers, and restore
+  the stream when returning to a tab during cleanup.
+- Preserve refreshed camera sessions when older requests fail concurrently.
+- Align the baseline Bluetooth test dependency with Home Assistant 2026.10.4
+  and update PyAV to 19.0.2 in the test environments.
 - Support Home Assistant 2026.11's built-in two-way audio control through the
   existing go2rtc RTSP backchannel with either FLV or RTSP video. Reflect
   backchannel registration failures and recovery in the camera capabilities.

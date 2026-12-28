@@ -982,52 +982,84 @@ test("native card explicitly claims its talk session", async () => {
   assert.equal(card._nativeToken, "new-owner");
 });
 
-test("native mode receives WebRTC audio without sending a keepalive track", async () => {
+function webRTCEnvironment(t) {
   const previousDocument = global.document;
   const previousPeer = window.RTCPeerConnection;
   const previousGlobalPeer = global.RTCPeerConnection;
   const previousSetTimeout = window.setTimeout;
   const previousStream = global.MediaStream;
   const directions = [];
-  let status;
-  try {
-    global.document = { hidden: false };
-    global.MediaStream = class { getTracks() { return []; } };
-    window.RTCPeerConnection = class {
-      constructor() { this.connectionState = "new"; }
-      addTransceiver(kind, options) {
-        directions.push([kind, options.direction]);
-        return { receiver: {}, sender: { replaceTrack: async () => { throw new Error("unexpected track"); } } };
-      }
-      createOffer() { return Promise.resolve({ sdp: "v=0\r\n" }); }
-      setLocalDescription(offer) { this.localDescription = offer; return Promise.resolve(); }
-      close() {}
-    };
-    global.RTCPeerConnection = window.RTCPeerConnection;
-    window.setTimeout = () => 1;
-    const card = new CardUnderTest();
-    card._render = () => undefined;
-    card._startDiagnostics = () => undefined;
-    card._updateTalkButton = () => undefined;
-    card._updateDiagnosticsView = () => undefined;
-    card._setStatus = (message) => { status = message; };
-    card.setConfig({ entity: "camera.front_door", talk_mode: "native" });
-    card.isConnected = true;
-    card._hass = {
-      callWS: async () => ({ configuration: {} }),
-      connection: { subscribeMessage: () => () => undefined },
-    };
-    await card._start();
-    assert.deepEqual(directions[0], ["audio", "recvonly"], status);
-    assert.equal(card._keepaliveTrack, undefined);
-    assert.equal(status, "Connecting…");
-  } finally {
+  t.after(() => {
     global.document = previousDocument;
     window.RTCPeerConnection = previousPeer;
     global.RTCPeerConnection = previousGlobalPeer;
     window.setTimeout = previousSetTimeout;
     global.MediaStream = previousStream;
-  }
+  });
+  global.document = { hidden: false };
+  global.MediaStream = class { getTracks() { return []; } };
+  window.RTCPeerConnection = class {
+    constructor() { this.connectionState = "new"; }
+    addTransceiver(kind, options) {
+      directions.push([kind, options.direction]);
+      return { receiver: {}, sender: { replaceTrack: async () => { throw new Error("unexpected track"); } } };
+    }
+    createOffer() { return Promise.resolve({ sdp: "v=0\r\n" }); }
+    setLocalDescription(offer) { this.localDescription = offer; return Promise.resolve(); }
+    close() { this.connectionState = "closed"; }
+  };
+  global.RTCPeerConnection = window.RTCPeerConnection;
+  window.setTimeout = () => 1;
+  const card = new CardUnderTest();
+  card._render = card._startDiagnostics = card._updateTalkButton = card._updateDiagnosticsView = () => {};
+  card._setStatus = (message) => { card.status = message; };
+  card.setConfig({ entity: "camera.front_door", talk_mode: "native" });
+  card.isConnected = true;
+  card._hass = {
+    callWS: async () => ({ configuration: {} }),
+    connection: { subscribeMessage: () => () => undefined },
+  };
+  return { card, directions };
+}
+
+test("native mode receives WebRTC audio without sending a keepalive track", async (t) => {
+  const { card, directions } = webRTCEnvironment(t);
+  await card._start();
+  assert.deepEqual(directions[0], ["audio", "recvonly"], card.status);
+  assert.equal(card._keepaliveTrack, undefined);
+  assert.equal(card.status, "Connecting…");
+});
+
+test("rejected WebRTC offers close the peer and schedule a retry", async (t) => {
+  const { card } = webRTCEnvironment(t);
+  let peer;
+  card._hass.connection.subscribeMessage = async () => {
+    peer = card._peer;
+    throw new Error("Offer rejected");
+  };
+  await card._start();
+  assert.equal(card.status, "Offer rejected");
+  assert.equal(peer.connectionState, "closed");
+  assert.equal(card._peer, undefined);
+  assert.equal(card._reconnectTimer, 1);
+});
+
+test("showing the tab waits for the hidden stream to finish closing", async (t) => {
+  const { card } = webRTCEnvironment(t);
+  await card._start();
+  const previous = card._peer;
+  const closing = deferred();
+  card._stopNativeTalkSession = () => closing.promise;
+  document.hidden = true;
+  card._visibilityHandler();
+  await new Promise(setImmediate);
+  document.hidden = false;
+  card._visibilityHandler();
+  await new Promise(setImmediate);
+  closing.resolve();
+  await new Promise(setImmediate);
+  assert.equal(previous.connectionState, "closed");
+  assert.ok(card._peer && card._peer !== previous);
 });
 
 test("native audio diagnostics read the actual offer and answer directions", () => {
@@ -1056,6 +1088,28 @@ const deferred = () => {
   const promise = new Promise((done) => { resolve = done; });
   return { promise, resolve };
 };
+
+for (const mode of ["rtsp", "native"]) {
+  test(`late ${mode} microphone acquisition cannot replace a newer press`, async (t) => {
+    const env = keyboardEnvironment(t);
+    const card = env.card(mode);
+    const [first, second] = await Promise.all([card._getMicrophoneStream(), card._getMicrophoneStream()]);
+    const late = deferred();
+    card._getMicrophoneStream = () => late.promise;
+    const event = { preventDefault() {} };
+    const pending = card._beginTalk(event);
+    await card._endTalk();
+    card._getMicrophoneStream = async () => second;
+    await card._beginTalk(event);
+    late.resolve(first);
+    await pending;
+    assert.equal(card.tracks[0].readyState, "ended");
+    assert.equal(card._micStream, second);
+    assert.equal(card._talking, true);
+    await card._endTalk();
+    assert.equal(card.tracks[1].readyState, "ended");
+  });
+}
 
 test("native microphone release does not wait for an audio acknowledgement", async () => {
   const card = new CardUnderTest();

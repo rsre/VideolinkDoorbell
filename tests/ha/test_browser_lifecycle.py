@@ -212,6 +212,37 @@ async def test_space_talks_without_button_focus_and_preserves_shadow_dom_typing(
     await page.evaluate("browserTest.connection.close()")
 
 
+async def test_repress_before_microphone_permission_stops_both_tracks(
+    browser_runtime, hass_access_token,
+):
+    page = await mount(browser_runtime, hass_access_token)
+    await page.bring_to_front()
+    # Control permission timing while using real Chromium microphone tracks.
+    await page.evaluate("""async () => {
+        const card = browserTest.card;
+        const streams = await Promise.all([card._getMicrophoneStream(), card._getMicrophoneStream()]);
+        window.tracks = streams.map(stream => stream.getAudioTracks()[0]);
+        window.requests = [];
+        card._getMicrophoneStream = () => new Promise(resolve => {
+            const stream = streams[requests.length];
+            requests.push(() => resolve(stream));
+        });
+    }""")
+    await page.keyboard.press("Space")
+    await page.keyboard.down("Space")
+    await page.wait_for_function("requests.length === 2")
+    await page.evaluate("requests[0]()")
+    await page.wait_for_function("tracks[0].readyState === 'ended'")
+    assert await page.evaluate("browserTest.card._micPending")
+    await page.evaluate("requests[1]()")
+    await page.wait_for_function("browserTest.card._talking")
+    await page.keyboard.up("Space")
+    await page.wait_for_function("tracks.every(track => track.readyState === 'ended')")
+    assert not await page.evaluate("browserTest.card._talking || browserTest.card._micStream")
+    await remove(page)
+    await page.evaluate("browserTest.connection.close()")
+
+
 async def test_websocket_loss_releases_microphone_and_reconnects_native_session(
     browser_runtime, hass_access_token,
 ):

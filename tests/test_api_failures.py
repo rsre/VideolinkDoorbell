@@ -1,5 +1,6 @@
 """Exercise malformed CGI payloads, HTTP authentication and timeout recovery."""
 
+import asyncio
 import json
 import sys
 import traceback
@@ -172,6 +173,37 @@ async def test_http_authentication_refreshes_once_then_recovers_or_raises(status
         assert (await client.device_info()).serial == "serial"
     assert len(client._session.calls) == 3
     assert client._session.calls[1]["json"][0]["cmd"] == "Login"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("http_error", [False, True])
+async def test_late_rejection_does_not_invalidate_refreshed_token(snapshot, http_error):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class DelayedResponse(Response):
+        async def __aenter__(self):
+            started.set()
+            await release.wait()
+            return self
+
+    rejected = b"expired" if snapshot else [{"code": 1, "error": {"rspCode": -6}}]
+    client = client_for(
+        DelayedResponse(rejected, status=403 if http_error else 200),
+        Response(status=401), Response(LOGIN), Response(DEVICE),
+        Response(b"\xff\xd8jpeg" if snapshot else DEVICE),
+    )
+    pending = asyncio.create_task(client.snapshot(0) if snapshot else client.device_info())
+    await started.wait()
+    try:
+        await client.device_info()
+    finally:
+        release.set()
+    await pending
+    calls = client._session.calls
+    assert [call["params"]["cmd"] for call in calls].count("Login") == 1
+    assert calls[-1]["params"]["token"] == "new-secret-token"
 
 
 @pytest.mark.asyncio

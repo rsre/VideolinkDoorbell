@@ -266,6 +266,11 @@ class VideolinkClient:
         async with self._login_lock:
             await self.login()
 
+    def _invalidate_token(self, token: str) -> None:
+        """Preserve a newer login if a concurrent request failed late."""
+        if self._token == token:
+            self._token = None
+
     async def command(
         self, cmd: str, param: dict[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -277,7 +282,7 @@ class VideolinkClient:
                     [{"cmd": cmd, "action": 0, "param": param or {}}], token
                 )
             except VideolinkAuthError:
-                self._token = None
+                self._invalidate_token(token)
                 if attempt == 0:
                     continue
                 raise
@@ -291,7 +296,7 @@ class VideolinkClient:
             if not isinstance(error, dict):
                 raise VideolinkError(f"{cmd} failed")
             if error.get("rspCode") == -6:
-                self._token = None
+                self._invalidate_token(token)
                 if attempt == 0:
                     continue
                 raise VideolinkAuthError("Session expired")
@@ -357,7 +362,7 @@ class VideolinkClient:
                     data = await self._read_limited(response, self.MAX_SNAPSHOT_BYTES)
             except ClientResponseError as err:
                 if err.status in (401, 403):
-                    self._token = None
+                    self._invalidate_token(token)
                     if attempt == 0:
                         continue
                     raise VideolinkAuthError("Snapshot authentication rejected") from None
@@ -368,7 +373,7 @@ class VideolinkClient:
                 ) from None
             if data.startswith(b"\xff\xd8"):
                 return data
-            self._token = None
+            self._invalidate_token(token)
             if attempt == 1:
                 raise VideolinkError("Camera did not return a JPEG snapshot")
         raise VideolinkError("Camera did not return a JPEG snapshot")

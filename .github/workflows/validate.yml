@@ -125,7 +125,7 @@ jobs:
         run: >-
           python -m pip install -r requirements-test.txt homeassistant==2026.11.0
           reolink-aio==0.22.0 PyTurboJPEG==1.8.3 go2rtc-client==0.4.0
-          av==19.0.0 numpy==2.3.2
+          av==19.0.2 numpy==2.3.2
       - name: Check built-in talk capabilities and source registration
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"

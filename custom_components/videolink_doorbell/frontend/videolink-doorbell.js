@@ -1,4 +1,4 @@
-const CARD_VERSION = "0.13.11";
+const CARD_VERSION = "0.13.12";
 
 class VideolinkDoorbellCard extends HTMLElement {
   constructor() {
@@ -33,7 +33,7 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._nativeMixUnsubscribe = undefined;
     this._nativeSessionReady = false;
     this._nativeSessionStarting = undefined;
-    this._nativeCaptureGeneration = 0;
+    this._micGeneration = 0;
     this._nativeToken = undefined;
     this._nativeMixAvailable = false;
     this._nativeUsesMix = false;
@@ -325,7 +325,7 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._traceTalk(`Page visibility: ${document.hidden ? "hidden; cleaning up talk" : "visible"}`);
     if (document.hidden) {
       this._stopRing();
-      this._runLifecycle("clean up hidden stream", () => this._cleanup());
+      this._queueHaCleanup("clean up hidden stream");
     } else {
       this._maybeRingKiosk();
       this._runLifecycle("restart visible stream", () => this._start());
@@ -868,6 +868,8 @@ class VideolinkDoorbellCard extends HTMLElement {
           offer: peer.localDescription?.sdp || offer.sdp,
         },
       );
+      // Rejection before the subscription is acknowledged produces no signal event.
+      await this._unsubscribe;
     } catch (error) {
       if (generation === this._connectionGeneration) {
         this._setStatus(error?.message || String(error));
@@ -1046,6 +1048,8 @@ class VideolinkDoorbellCard extends HTMLElement {
       return;
     }
     this._unlockKioskAudio();
+    const generation = ++this._micGeneration;
+    const current = () => generation === this._micGeneration;
     this._talkRequested = true;
     this._micPending = true;
     this._diagnostics.micRequestedAt = performance.now();
@@ -1066,45 +1070,51 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._updateTalkButton();
     try {
       this._traceTalk("Requesting microphone permission/capture");
-      this._micStream = await this._getMicrophoneStream();
-      this._traceTalk("Microphone stream received");
-      this._diagnostics.micPermissionMs = performance.now() - this._diagnostics.micRequestedAt;
-      if (!this._talkRequested) {
+      const stream = await this._getMicrophoneStream();
+      if (!current()) {
         this._traceTalk("Talk cancelled before microphone permission resolved; stopping late tracks");
-        this._micStream.getTracks().forEach((track) => track.stop());
-        this._micStream = undefined;
+        stream.getTracks().forEach((track) => track.stop());
         return;
       }
-      const track = this._micStream.getAudioTracks()[0];
+      this._micStream = stream;
+      this._traceTalk("Microphone stream received");
+      this._diagnostics.micPermissionMs = performance.now() - this._diagnostics.micRequestedAt;
+      const track = stream.getAudioTracks()[0];
       if (!track) throw new Error("Browser did not provide a microphone audio track");
       const sender = this._audioSender;
       if (!sender) throw new Error("WebRTC audio sender is unavailable");
       await this._keepaliveContext?.resume().catch(() => undefined);
+      if (!current()) return;
       if (this._config.talk_mode !== "native" && this._keepaliveTrack) {
         await sender.replaceTrack(this._keepaliveTrack);
+        if (!current()) return;
       }
-      this._outboundPacketsAtAttach = await this._getOutboundAudioPackets();
-      if (!this._talkRequested || track.readyState === "ended") {
+      const packets = await this._getOutboundAudioPackets();
+      if (!current()) return;
+      this._outboundPacketsAtAttach = packets;
+      if (track.readyState === "ended") {
         await this._stopMicrophone();
         return;
       }
       if (this._config.talk_mode === "native") {
         this._traceTalk("Waiting for native talk session");
         await this._ensureNativeTalkSession();
-        if (!this._nativeSessionReady || !this._talkRequested) {
+        if (!current()) return;
+        if (!this._nativeSessionReady) {
           await this._stopMicrophone();
           return;
         }
-        await this._startNativeTalkCapture(this._micStream);
+        await this._startNativeTalkCapture(stream);
       } else if (this._keepaliveContext && this._microphoneGain && this._keepaliveTrack) {
-        this._microphoneSource = this._keepaliveContext.createMediaStreamSource(this._micStream);
+        this._microphoneSource = this._keepaliveContext.createMediaStreamSource(stream);
         this._microphoneSource.connect(this._microphoneGain);
         this._microphoneGain.gain.setValueAtTime(1, this._keepaliveContext.currentTime);
       } else {
         this._traceTalk("Attaching microphone track to WebRTC sender");
         await sender.replaceTrack(track);
       }
-      if (!this._talkRequested || sender !== this._audioSender) {
+      if (!current()) return;
+      if (sender !== this._audioSender) {
         await this._stopMicrophone();
         return;
       }
@@ -1118,14 +1128,17 @@ class VideolinkDoorbellCard extends HTMLElement {
       this._updateSoundButton();
       this._updateDiagnosticsView();
     } catch (error) {
+      if (!current()) return;
       this._traceTalk(`Microphone start failed: ${error?.name || "Error"}: ${error?.message || error}`);
       this._setStatus(`Microphone unavailable: ${error?.message || error}`);
       this._diagnostics.microphoneError = error?.message || String(error);
       await this._stopMicrophone();
     } finally {
-      this._micPending = false;
-      this._updateTalkButton();
-      this._updateDiagnosticsView();
+      if (current()) {
+        this._micPending = false;
+        this._updateTalkButton();
+        this._updateDiagnosticsView();
+      }
     }
   };
 
@@ -1285,6 +1298,7 @@ class VideolinkDoorbellCard extends HTMLElement {
   };
 
   async _stopMicrophone() {
+    this._micGeneration += 1;
     const wasActive = this._talkRequested || this._spaceHeld || this._talking || this._micPending || !!this._micStream;
     if (wasActive) this._traceTalk("Stopping microphone and releasing talk shortcut");
     // Native and kiosk talk resume listening after a successful PTT. If capture was
@@ -1302,11 +1316,7 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._micStream?.getTracks().forEach((track) => track.stop());
     this._talking = false;
     if (wasActive) this._traceTalk("Microphone tracks stopped");
-    if (this._nativeTalking || this._nativeContext) {
-      await this._stopNativeTalkCapture();
-    }
     const sender = this._audioSender;
-    this._talking = false;
     this._micPending = false;
     this._mutedBeforeTalk = undefined;
     if (restoreMuted !== undefined) {
@@ -1322,7 +1332,9 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._updateTalkButton();
     this._updateDiagnosticsView();
     this._micStream = undefined;
-    if (sender && this._config?.talk_mode !== "native") {
+    if (this._nativeTalking || this._nativeContext) {
+      await this._stopNativeTalkCapture();
+    } else if (sender && this._config?.talk_mode !== "native") {
       // Stop sending the RTSP backchannel when PTT ends. The WebRTC session
       // remains available, but no silent RTP keepalive is sent to the camera.
       await sender.replaceTrack(null).catch(() => undefined);
@@ -1333,11 +1345,12 @@ class VideolinkDoorbellCard extends HTMLElement {
     const targetSampleRate = this._nativeSampleRate;
     const frameSamples = this._nativeFrameSamples;
     const context = new AudioContext({ sampleRate: targetSampleRate });
+    this._nativeContext = context;
     await context.resume();
+    if (context !== this._nativeContext) return;
     const source = context.createMediaStreamSource(stream);
     const gain = context.createGain();
     gain.gain.value = 0;
-    this._nativeContext = context;
     this._nativeSource = source;
     this._nativeGain = gain;
     this._nativePendingSends.clear();
@@ -1352,7 +1365,6 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._diagnostics.nativeWsAckMs = undefined;
     this._diagnostics.nativeCaptureToWsAckMs = undefined;
     this._diagnostics.nativePttToFirstFrameMs = undefined;
-    this._nativeCaptureGeneration += 1;
     this._nativeTalking = true;
     this._nativeMixTalkStartedAt = performance.now();
     this._nativeMixTalkStartFrameCount = this._nativeMixFramesReceived;
@@ -1394,30 +1406,21 @@ class VideolinkDoorbellCard extends HTMLElement {
     `;
     const workletUrl = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
     this._nativeWorkletUrl = workletUrl;
-    try {
-      if (!context.audioWorklet || typeof AudioWorkletNode === "undefined") {
-        throw new Error("AudioWorklet is unavailable");
-      }
-      await context.audioWorklet.addModule(workletUrl);
-      const processor = new AudioWorkletNode(context, "videolink-native-capture", {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        channelCount: 1,
-      });
-      this._nativeProcessor = processor;
-      processor.port.onmessage = (event) => this._handleNativePcm(event.data);
-      source.connect(processor);
-      processor.connect(gain);
-      gain.connect(context.destination);
-    } catch (error) {
-      this._nativeTalking = false;
-      this._nativeMixTalkStartedAt = undefined;
-      await context.close().catch(() => undefined);
-      this._nativeContext = undefined;
-      this._nativeSource = undefined;
-      this._nativeGain = undefined;
-      throw error;
+    if (!context.audioWorklet || typeof AudioWorkletNode === "undefined") {
+      throw new Error("AudioWorklet is unavailable");
     }
+    await context.audioWorklet.addModule(workletUrl);
+    if (context !== this._nativeContext) return;
+    const processor = new AudioWorkletNode(context, "videolink-native-capture", {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      channelCount: 1,
+    });
+    this._nativeProcessor = processor;
+    processor.port.onmessage = (event) => this._handleNativePcm(event.data);
+    source.connect(processor);
+    processor.connect(gain);
+    gain.connect(context.destination);
   }
 
   _handleNativePcm(data) {
@@ -1448,7 +1451,7 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._diagnostics.nativeCaptureToDispatchMs = sentAt - capturedAt;
     this._diagnostics.nativeQueueWaitMs = 0;
     const session = this._nativeSession;
-    const captureGeneration = this._nativeCaptureGeneration;
+    const captureGeneration = this._micGeneration;
     const request = (session?.hass || this._hass).callWS({
       type: "videolink_doorbell/native_talk",
       action: "audio",
@@ -1456,12 +1459,12 @@ class VideolinkDoorbellCard extends HTMLElement {
       token: session?.token || this._nativeToken,
       pcm: encoded,
     }).then((result) => {
-      if (session !== this._nativeSession || captureGeneration !== this._nativeCaptureGeneration) return;
+      if (session !== this._nativeSession || captureGeneration !== this._micGeneration) return;
       this._diagnostics.nativeWsAckMs = performance.now() - sentAt;
       this._diagnostics.nativeCaptureToWsAckMs = performance.now() - capturedAt;
       this._diagnostics.nativeHaReceiveToEnqueueMs = result?.ha_receive_to_enqueue_ms;
     }).catch((error) => {
-      if (session !== this._nativeSession || captureGeneration !== this._nativeCaptureGeneration) return;
+      if (session !== this._nativeSession || captureGeneration !== this._micGeneration) return;
       this._diagnostics.nativeTalkError = this._formatNativeTalkError(error);
       if (session === this._nativeSession && (error?.code === "session_lost" || /no longer active|not active|another card/i.test(this._formatNativeTalkError(error)))) {
         this._nativeSessionReady = false;
@@ -1572,7 +1575,7 @@ class VideolinkDoorbellCard extends HTMLElement {
   }
 
   async _stopNativeTalkCapture() {
-    this._nativeCaptureGeneration += 1;
+    const context = this._nativeContext;
     this._nativeTalking = false;
     this._nativeMixTalkStartedAt = undefined;
     if (this._nativeProcessor) this._nativeProcessor.port.onmessage = null;
@@ -1582,7 +1585,6 @@ class VideolinkDoorbellCard extends HTMLElement {
     // Remote acknowledgements do not own local microphone resources.
     void this._settleNativeRemote(Promise.allSettled([...this._nativePendingSends]));
     this._nativePendingSends.clear();
-    if (this._nativeContext) await this._nativeContext.close().catch(() => undefined);
     if (this._nativeWorkletUrl) URL.revokeObjectURL(this._nativeWorkletUrl);
     this._nativeContext = undefined;
     this._nativeSource = undefined;
@@ -1590,6 +1592,7 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._nativeGain = undefined;
     this._nativeWorkletUrl = undefined;
     this._diagnostics.nativeQueueDepth = 0;
+    if (context) await context.close().catch(() => undefined);
   }
 
   async _settleNativeRemote(work) {
