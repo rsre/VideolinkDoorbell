@@ -81,6 +81,12 @@ configuration. Use the actual doorbell event entity ID. The timestamp must
 match the latest ring and be within 10 seconds of the browser clock. Leave
 this setting out of manually opened cards.
 
+If your automation navigates to the kiosk dashboard instead, append
+`?ring_timestamp={{ states('event.front_doorbell') | urlencode }}` to the URL
+in the automation. Use `&` in place of `?` if the URL already has a query.
+The same event and freshness checks apply. The card remembers the press
+across reloads in the same tab. Use the plain URL for manual visits.
+
 Camera audio starts enabled, mutes during PTT by default, and resumes on release.
 There is no mute button. Allow audio autoplay for Home Assistant in the kiosk
 browser for unattended sound. If blocked, the card falls back to muted video

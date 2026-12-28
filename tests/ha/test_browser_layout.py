@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 from aiohttp import web
@@ -132,6 +133,37 @@ async def test_kiosk_rings_only_on_live_doorbell_presses(hass, entry_runtime, se
             card.setConfig({entity: ids.camera, card_style: 'video'});
             card.setConfig({entity: ids.camera, card_style: 'kiosk'});
         }""")
+        assert await page.evaluate("!kiosk._ringContext")
+    finally:
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_kiosk_url_plays_triggering_press_once_across_reload(hass, entry_runtime, sections_dashboard):
+    entry, _, host = entry_runtime
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    try:
+        entities = {item.domain: item.entity_id for item in er.async_entries_for_config_entry(
+            er.async_get(hass), entry.entry_id,
+        ) if item.platform == DOMAIN}
+        await hass.data[LOVELACE_DATA].dashboards["layout-test"].async_save({
+            "title": "Kiosk",
+            "views": [{"title": "Doorbell", "path": "doorbell", "cards": [{
+                "type": "custom:videolink-doorbell", "entity": entities["camera"], "card_style": "kiosk",
+            }]}],
+        })
+        host.visitor_detected.return_value = True
+        host.baichuan.register_callback.call_args.args[1]()
+        stamp = hass.states.get(entities["event"]).state
+        page = sections_dashboard
+        url = page.url.rsplit("/", 1)[0] + "/doorbell?" + urlencode({"ring_timestamp": stamp})
+        await page.goto(url)
+        card = page.locator("videolink-doorbell")
+        await card.evaluate("card => { window.kiosk = card; }", timeout=5000)
+        await page.wait_for_function("kiosk._ringContext?.state === 'running'", timeout=5000)
+        await page.reload()
+        await card.evaluate("card => { window.kiosk = card; }", timeout=5000)
+        await page.wait_for_function("kiosk._lastRingTime > 0 && !kiosk._cancelOpeningRing", timeout=5000)
         assert await page.evaluate("!kiosk._ringContext")
     finally:
         assert await hass.config_entries.async_unload(entry.entry_id)

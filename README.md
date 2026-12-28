@@ -127,6 +127,24 @@ action use `ring_timestamp: "{{ states('event.front_doorbell') }}"` with your
 actual event entity ID. The card accepts a matching ring up to 10 seconds old.
 Omit this setting from ordinary dashboards and manually opened popups.
 
+For a kiosk that navigates to a dashboard URL, such as TouchKio, put the
+timestamp in the navigation action instead. Replace the example URL, kiosk
+entity and doorbell event entity with yours.
+
+```yaml
+- action: text.set_value
+  target:
+    entity_id: text.touchkio_kiosk_page_url
+  data:
+    value: >-
+      https://ha.example.com/kiosk/doorbell?ring_timestamp={{ states('event.front_doorbell') | urlencode }}
+```
+
+Keep the plain URL for manual visits. The card checks the timestamp against
+the camera's latest ring and the same 10-second window. Reloading the link
+in the same tab does not replay the chime. Leave `ring_timestamp` out of the
+card configuration when using the URL.
+
 The video spans the card's full width, with height determined by the stream's
 native aspect ratio. Under it are two vertically stacked buttons, each at least
 96px tall, anchored to the bottom of the available screen below the Home

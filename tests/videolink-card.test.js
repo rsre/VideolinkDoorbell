@@ -376,6 +376,28 @@ test("popup playback requires an explicit matching fresh ring timestamp", (t) =>
   assert.equal(mismatch.rings, 0);
 });
 
+test("a kiosk URL accepts only its fresh ring, once per tab, and keeps listening", (t) => {
+  const env = keyboardEnvironment(t);
+  const storage = new Map();
+  window.sessionStorage = { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) };
+  const now = new Date().toISOString().replace("Z", "+00:00");
+  const stale = new Date(Date.now() - 60000).toISOString();
+  const open = (timestamp, state, type = "ring") => {
+    window.location = { search: "?kiosk=1&ring_timestamp=" + encodeURIComponent(timestamp) };
+    const card = kioskDoorbell(env);
+    card.update(state, type);
+    return card;
+  };
+  assert.equal(open(stale, stale).rings, 0);
+  assert.equal(open(now, stale).rings, 0);
+  assert.equal(open(now, now, "motion").rings, 0);
+  assert.equal(open(now, now).rings, 1);
+  const reloaded = open(now, now);
+  assert.equal(reloaded.rings, 0);
+  reloaded.update(new Date(Date.parse(now) + 1000).toISOString());
+  assert.equal(reloaded.rings, 1);
+});
+
 test("kiosk melody plays once for ten seconds and releases its audio context", async (t) => {
   const previous = window.AudioContext;
   t.after(() => { window.AudioContext = previous; });
