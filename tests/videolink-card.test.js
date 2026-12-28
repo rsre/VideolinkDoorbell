@@ -315,7 +315,7 @@ test("kiosk rings once on first visible display, and again after remounting", (t
   assert.equal(rings, 2);
 });
 
-test("kiosk chime repeats every two seconds until stopped and ignores late callbacks", (t) => {
+test("kiosk melody plays once for ten seconds and releases its audio context", async (t) => {
   const previous = window.AudioContext;
   t.after(() => { window.AudioContext = previous; });
   const notes = [];
@@ -335,22 +335,26 @@ test("kiosk chime repeats every two seconds until stopped and ignores late callb
     close() { closes += 1; return Promise.resolve(); }
   };
   const card = new CardUnderTest();
-  card._playRing();
-  assert.deepEqual(notes.map((note) => note.frequency.value), [880, 660]);
-  assert.deepEqual(notes.map((note) => note.startAt), [2, 2.4]);
-  notes[1].onended();
-  assert.deepEqual(notes.map((note) => note.frequency.value), [880, 660, 880, 660]);
-  assert.deepEqual(notes.map((note) => note.startAt), [2, 2.4, 4, 4.4]);
+  await card._playRing();
+  const count = notes.length;
+  assert.ok(new Set(notes.map((note) => note.frequency.value)).size > 4);
+  assert.equal(Math.min(...notes.map((note) => note.startAt)), 2);
+  assert.equal(Math.max(...notes.map((note) => note.stopAt)), 12);
+  const finish = notes.find((note) => note.stopAt === 12).onended;
   assert.equal(closes, 0);
-  card._ringContext.currentTime = 200;
-  notes[3].onended();
-  assert.deepEqual(notes.slice(-2).map((note) => note.startAt), [200, 200.4], "ringing continues beyond two minutes");
-  assert.equal(closes, 0);
-  card._stopRing();
+  finish();
   assert.equal(closes, 1);
   assert.equal(card._ringContext, undefined);
-  notes[5].onended();
-  assert.equal(notes.length, 6, "acknowledged rings must not restart");
+  assert.equal(notes.length, count, "completion must not schedule another melody");
+
+  await card._playRing(true);
+  const previousFinish = notes.slice(count).find((note) => note.stopAt === 12).onended;
+  await card._playRing(true);
+  const replacement = card._ringContext;
+  previousFinish();
+  assert.equal(card._ringContext, replacement, "a late callback must not stop a new preview");
+  assert.equal(closes, 2);
+  card._stopRing();
 });
 
 test("kiosk waits for viewport intersection and releases the observer on display", (t) => {
@@ -425,11 +429,11 @@ test("manual ring resumes suspended audio on a user gesture and clears the block
   assert.equal(resumes, 0);
   await card._playRing(true);
   assert.equal(resumes, 1);
-  assert.deepEqual(notes.map((note) => note.frequency.value), [880, 660]);
+  assert.ok(notes.length > 0);
   assert.equal(card._kioskNotice.textContent, "");
-  notes[1].onended();
-  assert.equal(notes.length, 4);
-  card._stopRing();
+  const count = notes.length;
+  notes.find((note) => note.onended).onended();
+  assert.equal(notes.length, count);
   assert.equal(card._ringContext, undefined);
 });
 

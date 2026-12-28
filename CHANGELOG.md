@@ -4,6 +4,8 @@ All notable changes are documented here. This project follows Semantic Versionin
 
 ## [Unreleased]
 
+- Dashboard card 0.13.13 plays a 10-second bell melody once when the kiosk
+  first appears. The **Play ring** preview plays the same melody once per tap.
 - Update the dashboard card to 0.13.12. Stop late microphone tracks after a
   quick release and second press, retry rejected WebRTC offers, and restore
   the stream when returning to a tab during cleanup.

@@ -1,4 +1,4 @@
-const CARD_VERSION = "0.13.12";
+const CARD_VERSION = "0.13.13";
 
 class VideolinkDoorbellCard extends HTMLElement {
   constructor() {
@@ -396,23 +396,42 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._updateKioskNotice();
   }
 
-  _scheduleRing(context, startAt = context.currentTime) {
-    if (this._ringContext !== context) return;
-    for (const [index, frequency] of [880, 660].entries()) {
-      const start = startAt + index * 0.4;
+  _scheduleRing(context) {
+    // Four bars at 96 BPM. Each pair is a pitch in Hz and its length in beats.
+    const beat = 60 / 96;
+    const [C, D, E, G, A, B, highC] = [523.25, 587.33, 659.25, 783.99, 880, 987.77, 1046.50];
+    const melody = [
+      [C, 1], [E, 0.5], [G, 1.5], [E, 1],
+      [D, 1], [G, 0.5], [A, 1.5], [G, 1],
+      [E, 0.5], [G, 0.5], [highC, 1.5], [B, 0.5], [A, 1],
+      [G, 1], [D, 1], [C, 2],
+    ];
+    const tone = (frequency, start, end, volume) => {
       const oscillator = context.createOscillator();
       const gain = context.createGain();
       oscillator.frequency.value = frequency;
       gain.gain.setValueAtTime(0, start);
-      gain.gain.linearRampToValueAtTime(0.2, start + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.55);
+      gain.gain.linearRampToValueAtTime(volume, start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, end - 0.01);
+      gain.gain.linearRampToValueAtTime(0, end);
       oscillator.connect(gain);
       gain.connect(context.destination);
-      if (index === 1) oscillator.onended = () => {
-        this._scheduleRing(context, Math.max(context.currentTime, startAt + 2));
-      };
       oscillator.start(start);
-      oscillator.stop(start + 0.56);
+      oscillator.stop(end);
+      return oscillator;
+    };
+
+    let start = context.currentTime;
+    for (const [index, [frequency, beats]] of melody.entries()) {
+      const end = start + beats * beat;
+      const last = index === melody.length - 1;
+      // Let the bell decay across notes, with a softer, short octave above it.
+      const bell = tone(frequency, start, last ? end : end + 0.25, 0.16);
+      tone(frequency * 2, start, start + 0.3, 0.035);
+      if (last) bell.onended = () => {
+        if (this._ringContext === context) this._stopRing();
+      };
+      start = end;
     }
   }
 

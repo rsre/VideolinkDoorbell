@@ -64,14 +64,12 @@ vertically stacked controls, each at least 96px tall:
 **Hold to talk** and a proxy for the configured Home Assistant `button.*`
 entity. The proxy uses `button.press` and defaults to the entity's friendly
 name when `button_label` is omitted. Missing or unavailable buttons are disabled.
-Both controls acknowledge the repeating ring when pressed.
 The card fills the available screen below the Home Assistant header and anchors
 the controls at the bottom, with safe-area spacing. Content taller than the
 screen remains scrollable. Debug diagnostics appear above the controls.
 
-A short two-note ring repeats every two seconds when the card first becomes
-visible, including when a conditional card or popup opens. There is no timeout.
-Pressing PTT or the
+A 10-second bell melody plays once when the card first becomes visible,
+including when a conditional card or popup opens. Pressing PTT or the
 configured button stops it immediately, even if that action later fails. Closing
 the card or hiding the browser tab also stops ringing. Removing and reopening
 the card rings again; state updates, stream reconnects, and returning to the tab
@@ -87,8 +85,7 @@ Ring sound errors appear in a red warning bar at the bottom of the video feed.
 
 Set `debug: true` to show a **Play ring** button in **Stream diagnostics**.
 Tap it to test the chime directly, including after automatic audio was blocked.
-The test ring repeats until you press PTT or the configured button, or close
-the card.
+Each tap plays the same 10-second melody once.
 
 ## Maintain the HACS bundle
 

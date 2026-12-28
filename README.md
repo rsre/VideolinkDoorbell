@@ -111,10 +111,9 @@ button_entity: button.open_gate
 button_label: Open gate
 ```
 
-The kiosk style starts the video and repeats a short two-note ring every two
-seconds when the card first becomes visible, with no timeout.
-Pressing **Hold to talk** or the
-configured button acknowledges the ring and stops it immediately, even if the
+When the kiosk card first becomes visible, it starts the video and plays a
+10-second bell melody once. Pressing **Hold to talk** or the configured
+button stops the melody immediately, even if the
 microphone request or button action later fails. Closing the card or hiding the
 browser tab also stops ringing. It rings again if the card is removed and
 reopened; state updates, stream reconnects, and returning to the browser tab do
@@ -143,8 +142,8 @@ See the [browser autoplay rules](https://developer.mozilla.org/en-US/docs/Web/Me
 
 To test the ring manually, set `debug: true` and tap **Play ring** in the
 card's **Stream diagnostics** panel. This retries the chime with a direct
-user gesture, including when automatic playback was blocked. The test ring also
-repeats until you press PTT or the configured button, or close the card.
+user gesture, including when automatic playback was blocked. Each tap plays
+the same 10-second melody once.
 
 ### Settings
 
@@ -154,8 +153,8 @@ repeats until you press PTT or the configured button, or close the card.
   - `audio_video` shows both video and audio controls.
   - `video` shows video only.
   - `audio` shows the audio-only intercom with controls.
-  - `kiosk` shows video, mute status, PTT, and a configurable button, and rings
-    until acknowledged when opened.
+  - `kiosk` shows video, mute status, PTT, and a configurable button. It plays
+    a 10-second melody once when opened.
 - `button_entity` selects the `button.*` entity for the kiosk's second button.
 - `button_label` overrides that button's label.
 - `talk_mode` selects the talkback path (defaults to `rtsp`):
