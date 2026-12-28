@@ -2,11 +2,12 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
-## [Unreleased]
+## [0.14.1] - 2026-12-28
 
 - Dashboard card 0.13.15 accepts an encoded `ring_timestamp` in the kiosk
   dashboard URL. A matching press within 10 seconds plays the melody once
-  when the automation navigates to the dashboard. Plain URLs stay silent.
+  when the automation navigates to the dashboard. Manual visits and reloads
+  in the same tab stay silent.
 
 ## [0.14.0] - 2026-12-28
 
