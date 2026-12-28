@@ -68,13 +68,19 @@ The card fills the available screen below the Home Assistant header and anchors
 the controls at the bottom, with safe-area spacing. Content taller than the
 screen remains scrollable. Debug diagnostics appear above the controls.
 
-A 10-second bell melody plays once when the card first becomes visible,
-including when a conditional card or popup opens. Pressing PTT or the
-configured button stops it immediately, even if that action later fails. Closing
-the card or hiding the browser tab also stops ringing. Removing and reopening
-the card rings again; state updates, stream reconnects, and returning to the tab
-do not restart it.
-An always-visible card rings on dashboard load, not on subsequent doorbell events.
+Opening the card is silent. Each new `ring` event from the camera's Doorbell
+event entity plays a 10-second bell melody once while the card is visible.
+Keep that entity enabled. The card finds it by device, or you can select it
+explicitly with `ring_entity: event.front_doorbell`. Pressing either control,
+closing the card, or hiding the tab stops playback. Returning to the dashboard
+does not replay the last press.
+
+For a popup created by a doorbell automation, the automation can pass
+`ring_timestamp: "{{ states('event.front_doorbell') }}"` in the popup's card
+configuration. Use the actual doorbell event entity ID. The timestamp must
+match the latest ring and be within 10 seconds of the browser clock. Leave
+this setting out of manually opened cards.
+
 Camera audio starts enabled, mutes during PTT by default, and resumes on release.
 There is no mute button. Allow audio autoplay for Home Assistant in the kiosk
 browser for unattended sound. If blocked, the card falls back to muted video

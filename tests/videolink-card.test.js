@@ -289,30 +289,91 @@ test("kiosk style uses video, attempts listening, and exposes a button selector"
   assert.throws(() => card.setConfig({ entity: "camera.front_door", button_entity: "switch.gate" }), /button entity/);
 });
 
-test("kiosk rings once on first visible display, and again after remounting", (t) => {
-  const env = keyboardEnvironment(t);
+function kioskDoorbell(env, config = {}) {
   const card = env.card();
-  card._config.card_style = "kiosk";
-  let visible = false;
-  let rings = 0;
-  card.getClientRects = () => visible ? [{}] : [];
-  card._playRing = () => { rings += 1; };
-  card._maybeRingKiosk();
-  assert.equal(rings, 0);
-  visible = true;
-  document.hidden = true;
-  card._maybeRingKiosk();
-  assert.equal(rings, 0);
-  document.hidden = false;
-  card._maybeRingKiosk();
-  card._maybeRingKiosk();
-  card._updateTitle = () => undefined;
-  card.hass = {};
-  card._visibilityHandler();
-  assert.equal(rings, 1);
+  card._updateTitle = () => {};
+  card.getBoundingClientRect = () => ({ width: 400, height: 600, top: 0, bottom: 600, left: 0, right: 400 });
+  card.setConfig({ entity: "camera.front", card_style: "kiosk", ...config });
+  const entities = {
+    "camera.front": { device_id: "front" },
+    "event.other": { device_id: "back" },
+    "event.renamed": { device_id: "front" },
+  };
+  card.rings = 0;
+  card._playRing = () => { card.rings += 1; };
+  card.update = (state, event_type = "ring", other = "unknown") => {
+    card.hass = { entities, states: {
+      "event.renamed": { state, attributes: { device_class: "doorbell", event_type } },
+      "event.other": { state: other, attributes: { device_class: "doorbell", event_type: "ring" } },
+    } };
+  };
+  return card;
+}
+
+test("manual kiosk opens are silent and each new press on the paired doorbell rings once", (t) => {
+  const card = kioskDoorbell(keyboardEnvironment(t));
+  const recent = new Date().toISOString();
+  const next = new Date(Date.parse(recent) + 1000).toISOString();
+  card.update(recent);
+  card.update(recent, "ring", next);
   card.disconnectedCallback();
   card.connectedCallback();
-  assert.equal(rings, 2);
+  card.update(recent);
+  assert.equal(card.rings, 0);
+  card.update(next);
+  card.update(next);
+  card.update("unavailable");
+  card.update(next);
+  assert.equal(card.rings, 1);
+  card.update(new Date(Date.parse(next) + 1000).toISOString());
+  assert.equal(card.rings, 2);
+});
+
+test("first press after unknown rings, but hidden and unrelated events never replay", (t) => {
+  const card = kioskDoorbell(keyboardEnvironment(t));
+  card.update("unknown", null);
+  card.update("2026-01-01T10:00:00Z");
+  assert.equal(card.rings, 1);
+  document.hidden = true;
+  card.update("2026-01-01T10:01:00Z");
+  document.hidden = false;
+  card._visibilityHandler();
+  card.update("2026-01-01T10:01:00Z");
+  card.update("2026-01-01T10:02:00Z", "motion");
+  const bounds = card.getBoundingClientRect;
+  card.getBoundingClientRect = () => ({ ...bounds(), bottom: -1 });
+  card.update("2026-01-01T10:03:00Z");
+  card.getBoundingClientRect = bounds;
+  card.update("2026-01-01T10:03:00Z");
+  assert.equal(card.rings, 1);
+});
+
+test("explicit doorbell selection overrides automatic pairing", (t) => {
+  const card = kioskDoorbell(keyboardEnvironment(t), { ring_entity: "event.other" });
+  card.update("unknown");
+  card.update("2026-01-01T10:00:00Z");
+  assert.equal(card.rings, 0);
+  card.update("unknown", null, "2026-01-01T10:01:00Z");
+  assert.equal(card.rings, 1);
+  assert.throws(() => card.setConfig({ entity: "camera.front", ring_entity: "button.gate" }), /event entity/);
+});
+
+test("popup playback requires an explicit matching fresh ring timestamp", (t) => {
+  const env = keyboardEnvironment(t);
+  const now = new Date().toISOString();
+  const stale = new Date(Date.now() - 60000).toISOString();
+  const popup = kioskDoorbell(env, { ring_timestamp: now });
+  popup.update(now);
+  popup.update(now);
+  popup.disconnectedCallback();
+  popup.connectedCallback();
+  assert.equal(popup.rings, 1);
+  const old = kioskDoorbell(env, { ring_timestamp: stale });
+  old.update(stale);
+  assert.equal(old.rings, 0);
+  const mismatch = kioskDoorbell(env, { ring_timestamp: stale });
+  mismatch.update(now);
+  assert.equal(mismatch.rings, 0);
 });
 
 test("kiosk melody plays once for ten seconds and releases its audio context", async (t) => {
@@ -355,34 +416,6 @@ test("kiosk melody plays once for ten seconds and releases its audio context", a
   assert.equal(card._ringContext, replacement, "a late callback must not stop a new preview");
   assert.equal(closes, 2);
   card._stopRing();
-});
-
-test("kiosk waits for viewport intersection and releases the observer on display", (t) => {
-  const env = keyboardEnvironment(t);
-  const card = env.card();
-  card._config.card_style = "kiosk";
-  card.getClientRects = () => [{}];
-  let rings = 0;
-  let observed;
-  let disconnected = 0;
-  const previous = window.IntersectionObserver;
-  t.after(() => { window.IntersectionObserver = previous; });
-  window.IntersectionObserver = class {
-    constructor(callback) { this.callback = callback; }
-    observe(element) { observed = element; }
-    disconnect() { disconnected += 1; }
-  };
-  card._playRing = () => { rings += 1; };
-  card._observeKioskDisplay();
-  const observer = card._kioskObserver;
-  assert.equal(observed, card);
-  card._maybeRingKiosk();
-  observer.callback([{ isIntersecting: false }]);
-  assert.equal(rings, 0);
-  observer.callback([{ isIntersecting: true }]);
-  assert.equal(rings, 1);
-  assert.equal(disconnected, 1);
-  assert.equal(card._kioskObserver, undefined);
 });
 
 test("blocked kiosk chime is reported and discarded without a delayed ring", (t) => {

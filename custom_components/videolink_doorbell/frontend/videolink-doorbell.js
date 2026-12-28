@@ -1,4 +1,4 @@
-const CARD_VERSION = "0.13.13";
+const CARD_VERSION = "0.13.14";
 
 class VideolinkDoorbellCard extends HTMLElement {
   constructor() {
@@ -72,9 +72,10 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._muted = true;
     this._mutedBeforeTalk = undefined;
     this._audioBlocked = false;
-    this._kioskDisplayed = false;
-    this._kioskObserver = undefined;
-    this._kioskInView = false;
+    this._ringRegistry = undefined;
+    this._ringEntity = undefined;
+    this._lastRingTime = undefined;
+    this._handledPopupRing = undefined;
     this._ringContext = undefined;
     this._ringNotice = "";
     this._buttonPending = false;
@@ -111,6 +112,7 @@ class VideolinkDoorbellCard extends HTMLElement {
           { value: "audio_video", label: "Audio and video" },
           { value: "kiosk", label: "Kiosk" },
         ] } } },
+        { name: "ring_entity", selector: { entity: { domain: "event", device_class: "doorbell" } } },
         { name: "button_entity", selector: { entity: { domain: "button" } } },
         { name: "button_label", selector: { text: {} } },
         { name: "enable_popup", selector: { boolean: {} } },
@@ -126,6 +128,7 @@ class VideolinkDoorbellCard extends HTMLElement {
         title: "Title",
         video_fit: "Video fit",
         card_style: "Card style",
+        ring_entity: "Doorbell event (automatic for Videolink)",
         button_entity: "Kiosk button entity",
         button_label: "Kiosk button label",
         enable_popup: "Enable video popup",
@@ -142,6 +145,9 @@ class VideolinkDoorbellCard extends HTMLElement {
     }
     if (config.button_entity && !/^button\.[a-z0-9_]+$/.test(config.button_entity)) {
       throw new Error("The kiosk button must be a button entity");
+    }
+    if (config.ring_entity && !/^event\.[a-z0-9_]+$/.test(config.ring_entity)) {
+      throw new Error("The doorbell must be an event entity");
     }
     const previous = this._config;
     const changed = previous?.entity !== config.entity;
@@ -173,7 +179,7 @@ class VideolinkDoorbellCard extends HTMLElement {
       this._muted = cardStyle !== "kiosk";
       this._audioBlocked = false;
     }
-    if (changed || previous?.card_style !== cardStyle) {
+    if (mediaChanged || previous?.ring_entity !== config.ring_entity) {
       this._resetKioskDisplay();
     }
     if (previous?.button_entity !== config.button_entity) this._buttonError = "";
@@ -186,7 +192,7 @@ class VideolinkDoorbellCard extends HTMLElement {
       });
     }
     this._render();
-    this._observeKioskDisplay();
+    this._updateKioskRing();
     if (this._config.debug && !previous?.debug && this._nativeMixFallbackReason) {
       this._noteNativeMixFallback(this._nativeMixFallbackReason);
     }
@@ -199,7 +205,11 @@ class VideolinkDoorbellCard extends HTMLElement {
     const firstUpdate = !this._hass;
     this._hass = hass;
     const connectionChanged = this._bindHaConnection();
-    if (connectionChanged) this._queueHaCleanup("clean up replaced HA connection");
+    if (connectionChanged) {
+      this._resetKioskDisplay();
+      this._queueHaCleanup("clean up replaced HA connection");
+    }
+    this._updateKioskRing();
     if ((firstUpdate || connectionChanged) && this.isConnected) {
       this._runLifecycle("start stream", () => this._start());
     }
@@ -238,7 +248,7 @@ class VideolinkDoorbellCard extends HTMLElement {
 
   connectedCallback() {
     this._render();
-    this._observeKioskDisplay();
+    this._updateKioskRing();
     this._bindHaConnection();
     this._runLifecycle("start stream", () => this._start());
     document.addEventListener("visibilitychange", this._visibilityHandler);
@@ -293,6 +303,7 @@ class VideolinkDoorbellCard extends HTMLElement {
     // HA already disposes subscriptions and their native owners on socket loss.
     // Old command IDs must never be unsubscribed on a newly opened socket.
     this._socketDisconnected = true;
+    this._lastRingTime = undefined;
     this._updateProxyButton();
     this._queueHaCleanup("clean up lost HA connection");
   };
@@ -327,7 +338,6 @@ class VideolinkDoorbellCard extends HTMLElement {
       this._stopRing();
       this._queueHaCleanup("clean up hidden stream");
     } else {
-      this._maybeRingKiosk();
       this._runLifecycle("restart visible stream", () => this._start());
     }
   };
@@ -338,34 +348,52 @@ class VideolinkDoorbellCard extends HTMLElement {
   };
 
   _resetKioskDisplay() {
-    this._kioskObserver?.disconnect();
-    this._kioskObserver = undefined;
-    this._kioskInView = false;
-    this._kioskDisplayed = false;
+    this._ringRegistry = undefined;
+    this._ringEntity = undefined;
+    this._lastRingTime = undefined;
     this._ringNotice = "";
     this._stopRing();
   }
 
-  _observeKioskDisplay() {
-    if (!this._kiosk || !this.isConnected || this._kioskDisplayed || this._kioskObserver) return;
-    if (window.IntersectionObserver) {
-      this._kioskObserver = new window.IntersectionObserver((entries) => {
-        this._kioskInView = entries.some((entry) => entry.isIntersecting);
-        if (this._kioskInView) this._maybeRingKiosk();
-      });
-      this._kioskObserver.observe(this);
-    } else {
-      this._maybeRingKiosk();
-    }
-  }
+  _updateKioskRing() {
+    if (!this._kiosk || !this.isConnected || !this._hass?.states
+      || this._hass.connection?.connected === false) return;
 
-  _maybeRingKiosk() {
-    if (!this._kiosk || !this.isConnected || this._kioskDisplayed || document.hidden
-      || (this._kioskObserver && !this._kioskInView)
-      || !this.getClientRects().length) return;
-    this._kioskDisplayed = true;
-    this._kioskObserver?.disconnect();
-    this._kioskObserver = undefined;
+    // Both entities share a device even when users rename their entity IDs.
+    const { entities, states } = this._hass;
+    if (this._ringRegistry !== entities || this._ringEntity === undefined) {
+      this._ringRegistry = entities;
+      const device = entities?.[this._config.entity]?.device_id;
+      const id = this._config.ring_entity || (device && Object.keys(entities).find((key) =>
+        key.startsWith("event.") && entities[key].device_id === device
+          && (entities[key].translation_key === "doorbell"
+            || states[key]?.attributes?.device_class === "doorbell"))) || null;
+      if (id !== this._ringEntity) {
+        this._ringEntity = id;
+        this._lastRingTime = undefined;
+        this._stopRing();
+      }
+    }
+    if (!this._ringEntity) return;
+    const event = states[this._ringEntity];
+    if (!event || event.state === "unavailable") return;
+    if (event.state === "unknown") {
+      this._lastRingTime ??= 0;
+      return;
+    }
+    // HA restores the last event on startup. Only a newer timestamp is a press.
+    const time = Date.parse(event.state);
+    const initial = this._lastRingTime === undefined;
+    if (!Number.isFinite(time) || (!initial && time <= this._lastRingTime)) return;
+    this._lastRingTime = time;
+    // A popup automation can explicitly identify the press that created it.
+    const popup = this._config.ring_timestamp === event.state && this._handledPopupRing !== time;
+    if (popup) this._handledPopupRing = time;
+    if (initial && (!popup || Math.abs(Date.now() - time) > 10000)) return;
+    if (event.attributes?.event_type !== "ring" || document.hidden) return;
+    const rect = this.getBoundingClientRect();
+    if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= window.innerHeight
+      || rect.right <= 0 || rect.left >= window.innerWidth) return;
     this._playRing();
   }
 

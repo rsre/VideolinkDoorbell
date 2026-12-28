@@ -15,7 +15,10 @@ from aiohttp import web
 pytest.importorskip("pytest_homeassistant_custom_component")
 
 from homeassistant.components.lovelace.const import LOVELACE_DATA
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
+
+from custom_components.videolink_doorbell.const import DOMAIN
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("VIDEOLINK_BROWSER_TESTS") != "1",
@@ -41,6 +44,8 @@ async def sections_dashboard(hass, hass_storage, hass_client, hass_access_token,
     assert await async_setup_component(hass, "frontend", {
         "frontend": {},
     })
+    # Register camera HTTP routes before the test server freezes its router.
+    assert await async_setup_component(hass, "camera", {})
     await hass.data[LOVELACE_DATA].resources.async_create_item({
         "url": "/layout-card.js", "res_type": "module",
     })
@@ -92,6 +97,44 @@ customElements.get('videolink-doorbell').prototype._start = async () => {};
         finally:
             await context.close()
             await browser.close()
+
+
+async def test_kiosk_rings_only_on_live_doorbell_presses(hass, entry_runtime, sections_dashboard):
+    entry, _, host = entry_runtime
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    try:
+        entities = {item.domain: item.entity_id for item in er.async_entries_for_config_entry(
+            er.async_get(hass), entry.entry_id,
+        ) if item.platform == DOMAIN}
+        push = host.baichuan.register_callback.call_args.args[1]
+        host.visitor_detected.return_value = True
+        push()
+        page = sections_dashboard
+        card = page.locator("videolink-doorbell")
+        await card.evaluate("""(card, entities) => {
+            window.kiosk = card;
+            window.ids = entities;
+        }""", entities)
+        await page.wait_for_function("""kiosk._hass.entities[ids.camera]?.device_id &&
+            kiosk._hass.entities[ids.event]?.device_id &&
+            kiosk._hass.states[ids.event]?.attributes.event_type === 'ring'""", timeout=10000)
+        await card.evaluate("""card => {
+            card.setConfig({entity: ids.camera, card_style: 'kiosk'});
+        }""")
+        assert await page.evaluate("kiosk._ringEntity === ids.event && !kiosk._ringContext")
+        host.visitor_detected.return_value = False
+        push()
+        host.visitor_detected.return_value = True
+        push()
+        await page.wait_for_function("kiosk._ringContext?.state === 'running'", timeout=5000)
+        await card.evaluate("""card => {
+            card.setConfig({entity: ids.camera, card_style: 'video'});
+            card.setConfig({entity: ids.camera, card_style: 'kiosk'});
+        }""")
+        assert await page.evaluate("!kiosk._ringContext")
+    finally:
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 @pytest.mark.parametrize("viewport_width", [390, 1280])

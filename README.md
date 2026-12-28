@@ -111,15 +111,21 @@ button_entity: button.open_gate
 button_label: Open gate
 ```
 
-When the kiosk card first becomes visible, it starts the video and plays a
-10-second bell melody once. Pressing **Hold to talk** or the configured
-button stops the melody immediately, even if the
-microphone request or button action later fails. Closing the card or hiding the
-browser tab also stops ringing. It rings again if the card is removed and
-reopened; state updates, stream reconnects, and returning to the browser tab do
-not restart it. Use a conditional card or popup to display it when a visitor rings.
-An always-visible kiosk card rings when the dashboard opens, rather than on
-every doorbell event.
+Opening the kiosk starts video without sounding the chime. While the card
+is visible, each new doorbell press plays the 10-second melody once. The card
+finds the Doorbell event entity on the camera's device automatically. Keep
+that entity enabled. To choose it manually, set `ring_entity` to its entity ID,
+for example `event.front_doorbell`.
+
+Pressing **Hold to talk** or the configured button stops the melody immediately,
+even if the action later fails. Closing the card or hiding the tab also stops
+the melody. Reopening the dashboard does not replay the last press.
+
+If an automation creates a popup **after** a press, pass the event timestamp
+in the popup's card configuration. For example, in the automation's templated
+action use `ring_timestamp: "{{ states('event.front_doorbell') }}"` with your
+actual event entity ID. The card accepts a matching ring up to 10 seconds old.
+Omit this setting from ordinary dashboards and manually opened popups.
 
 The video spans the card's full width, with height determined by the stream's
 native aspect ratio. Under it are two vertically stacked buttons, each at least
@@ -154,7 +160,8 @@ the same 10-second melody once.
   - `video` shows video only.
   - `audio` shows the audio-only intercom with controls.
   - `kiosk` shows video, mute status, PTT, and a configurable button. It plays
-    a 10-second melody once when opened.
+    a 10-second melody on each new doorbell press.
+- `ring_entity` optionally selects the kiosk's doorbell event entity.
 - `button_entity` selects the `button.*` entity for the kiosk's second button.
 - `button_label` overrides that button's label.
 - `talk_mode` selects the talkback path (defaults to `rtsp`):
