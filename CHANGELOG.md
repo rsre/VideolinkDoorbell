@@ -2,7 +2,7 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
-## [Unreleased]
+## [0.14.2] - 2026-12-28
 
 - Dashboard card 0.13.16 supports `?ring=true` for kiosk automations. It checks
   for a doorbell press within 10 seconds and avoids replaying a press already
