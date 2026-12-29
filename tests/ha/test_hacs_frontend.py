@@ -29,7 +29,9 @@ async def test_backend_setup_needs_no_dashboard_or_static_http_server(hass, monk
     assert LOVELACE_DATA not in hass.data
 
 
-@pytest.mark.parametrize("existing_url", [None, hacs_frontend.LEGACY_CARD_URL + "?v=old"])
+@pytest.mark.parametrize("existing_url", [
+    None, hacs_frontend.LEGACY_CARD_URL + "?v=old", hacs_frontend.CARD_URL + "?v=0.13.16",
+])
 async def test_hacs_setup_installs_or_migrates_one_card_resource(
     hass, hass_storage, monkeypatch, existing_url,
 ):
@@ -40,7 +42,8 @@ async def test_hacs_setup_installs_or_migrates_one_card_resource(
     fallback = Mock()
     monkeypatch.setattr(hacs_frontend, "add_extra_js_url", fallback)
     if existing_url:
-        original = await resources.async_create_item({"res_type": "js", "url": existing_url})
+        resource_type = "module" if existing_url.startswith(hacs_frontend.CARD_URL) else "js"
+        original = await resources.async_create_item({"res_type": resource_type, "url": existing_url})
 
     assert await integration.async_setup(hass, {})
     # Resource management remains idempotent if invoked again.

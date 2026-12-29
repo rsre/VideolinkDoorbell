@@ -29,7 +29,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
-async def sections_dashboard(hass, hass_storage, hass_client, hass_access_token, tmp_path):
+def autoplay_policy():
+    return "no-user-gesture-required"
+
+
+@pytest.fixture
+async def sections_dashboard(hass, hass_storage, hass_client, hass_access_token, tmp_path, autoplay_policy):
     from playwright.async_api import TimeoutError as PlaywrightTimeout
     from playwright.async_api import async_playwright
 
@@ -68,14 +73,16 @@ async def sections_dashboard(hass, hass_storage, hass_client, hass_access_token,
     async def card_script(request):
         # Keep real rendering and sizing. The video is supplied by canvas below.
         return web.Response(text=source + """
-customElements.get('videolink-doorbell').prototype._start = async () => {};
+customElements.get('videolink-doorbell').prototype._start = async function () {
+    window.kiosk = this;
+};
 """, content_type="application/javascript")
 
     hass.http.app.router.add_get("/layout-card.js", card_script)
     http = await hass_client()
     origin = str(http.make_url("/")).rstrip("/")
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
+        browser = await playwright.chromium.launch(args=[f"--autoplay-policy={autoplay_policy}"])
         context = await browser.new_context()
         await context.add_init_script("localStorage.setItem('hassTokens', " + json.dumps(json.dumps({
             "hassUrl": origin, "access_token": hass_access_token,
@@ -138,11 +145,14 @@ async def test_kiosk_rings_only_on_live_doorbell_presses(hass, entry_runtime, se
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-@pytest.mark.parametrize(("parameter", "waking"), [
-    ("ring", False), ("ring_timestamp", False), ("ring", True),
+@pytest.mark.parametrize(("parameter", "waking", "autoplay_policy"), [
+    ("ring", False, "no-user-gesture-required"),
+    ("ring_timestamp", False, "no-user-gesture-required"),
+    ("ring", True, "no-user-gesture-required"),
+    ("ring", False, "document-user-activation-required"),
 ])
-async def test_kiosk_url_plays_triggering_press_once_across_reload(
-    hass, entry_runtime, sections_dashboard, parameter, waking,
+async def test_kiosk_url_chime_and_reload(
+    hass, entry_runtime, sections_dashboard, parameter, waking, autoplay_policy,
 ):
     entry, _, host = entry_runtime
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -155,20 +165,59 @@ async def test_kiosk_url_plays_triggering_press_once_across_reload(
             "title": "Kiosk",
             "views": [{"title": "Doorbell", "path": "doorbell", "cards": [{
                 "type": "custom:videolink-doorbell", "entity": entities["camera"], "card_style": "kiosk",
+                "debug": True,
             }]}],
         })
-        host.visitor_detected.return_value = True
-        host.baichuan.register_callback.call_args.args[1]()
-        stamp = hass.states.get(entities["event"]).state
-        page = sections_dashboard
-        query = urlencode({parameter: "true" if parameter == "ring" else stamp})
-        url = page.url.rsplit("/", 1)[0] + "/doorbell?" + query
+        if parameter == "ring_timestamp":
+            host.visitor_detected.return_value = True
+            host.baichuan.register_callback.call_args.args[1]()
+            query = urlencode({parameter: hass.states.get(entities["event"]).state})
+        else:
+            query = "ring=true"
+        url = sections_dashboard.url.rsplit("/", 1)[0] + "/doorbell?" + query
+        page = await sections_dashboard.context.new_page()
+        # Sample the actual chime signal. A running AudioContext alone can be silent.
+        await page.add_init_script("""{
+            const connect = AudioNode.prototype.connect;
+            AudioNode.prototype.connect = function (target, ...args) {
+                if (target === this.context.destination && this instanceof GainNode) {
+                    if (window.meter?.context !== this.context) window.meter = this.context.createAnalyser();
+                    connect.call(this, window.meter);
+                }
+                return connect.call(this, target, ...args);
+            };
+            window.hasSignal = () => {
+                if (!window.meter || meter.context !== kiosk._ringContext) return false;
+                const samples = new Float32Array(meter.fftSize);
+                meter.getFloatTimeDomainData(samples);
+                return samples.some(value => Math.abs(value) > 0.01);
+            };
+        }""")
         if waking:
             await page.add_init_script("""if (!sessionStorage.getItem('displayAwake')) {
                 Object.defineProperty(document, 'hidden', { value: true, configurable: true });
             }""")
+        if autoplay_policy == "document-user-activation-required":
+            # Playwright's script evaluation grants user activation. Let the
+            # page report its own decision before the first interaction.
+            result = asyncio.get_running_loop().create_future()
+            await page.expose_function("reportPlayback", lambda decision: result.set_result(decision))
+            await page.add_init_script("""{
+                const timer = setInterval(() => {
+                    if (!window.kiosk || (!kiosk._ringNotice && !window.hasSignal())) return;
+                    clearInterval(timer);
+                    window.reportPlayback(kiosk._ringDecision);
+                }, 50);
+            }""")
         await page.goto(url)
         card = page.locator("videolink-doorbell")
+        if autoplay_policy == "document-user-activation-required":
+            assert "Ring sound blocked" in await asyncio.wait_for(result, 8)
+            assert await page.evaluate("!kiosk._ringContext && !hasSignal()")
+            await card.locator(".play-ring").click()
+            await page.wait_for_function("hasSignal()", timeout=5000)
+            assert await page.evaluate("kiosk._ringDecision.includes('Ring sound blocked')")
+            return
         await card.evaluate("card => { window.kiosk = card; }", timeout=5000)
         if waking:
             await page.wait_for_function("kiosk._ringDecision === 'Waiting for the display to wake'", timeout=5000)
@@ -178,11 +227,14 @@ async def test_kiosk_url_plays_triggering_press_once_across_reload(
                 delete document.hidden;
                 document.dispatchEvent(new Event('visibilitychange'));
             }""")
-        await page.wait_for_function("kiosk._ringContext?.state === 'running'", timeout=5000)
+        await page.wait_for_function("hasSignal()", timeout=5000)
         await page.reload()
         await card.evaluate("card => { window.kiosk = card; }", timeout=5000)
-        await page.wait_for_function("kiosk._lastRingTime > 0 && !kiosk._cancelOpeningRing", timeout=5000)
-        assert await page.evaluate("!kiosk._ringContext")
+        if parameter == "ring":
+            await page.wait_for_function("hasSignal()", timeout=5000)
+        else:
+            await page.wait_for_function("kiosk._ringDecision === 'Already played in this tab'", timeout=5000)
+            assert await page.evaluate("!kiosk._ringContext")
     finally:
         assert await hass.config_entries.async_unload(entry.entry_id)
 

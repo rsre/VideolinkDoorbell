@@ -68,7 +68,7 @@ The card fills the available screen below the Home Assistant header and anchors
 the controls at the bottom, with safe-area spacing. Content taller than the
 screen remains scrollable. Debug diagnostics appear above the controls.
 
-Opening the card is silent. Each new `ring` event from the camera's Doorbell
+Opening the plain dashboard URL is silent. Each new `ring` event from the camera's Doorbell
 event entity plays a 10-second bell melody once while the card is visible.
 Keep that entity enabled. The card finds it by device, or you can select it
 explicitly with `ring_entity: event.front_doorbell`. Pressing either control,
@@ -83,10 +83,10 @@ this setting out of manually opened cards.
 
 If your automation navigates to the kiosk dashboard, append `?ring=true`
 to the URL in the automation. Use `&ring=true` if the URL already has a query.
-The card checks the paired doorbell for a ring within the last 10 seconds
-and remembers the press across reloads in the same tab. Use the plain URL
-for manual visits. Existing `ring_timestamp` links still work and take
-precedence over `ring=true`.
+Each open or reload plays the 10-second melody once when the card becomes
+visible. No doorbell event is required. Use the plain URL for silent visits.
+The `ring=true` flag takes precedence over `ring_timestamp`. Timestamp-only
+links still require a matching fresh press and prevent replays in the same tab.
 
 Camera audio starts enabled, mutes during PTT by default, and resumes on release.
 There is no mute button. Allow audio autoplay for Home Assistant in the kiosk

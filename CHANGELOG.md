@@ -2,6 +2,12 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
+## [Unreleased]
+
+- Dashboard card 0.13.18 plays the melody once whenever a kiosk URL with
+  `ring=true` opens or reloads, regardless of doorbell history. Plain URLs
+  stay silent on open. Timestamp-only links keep their existing checks.
+
 ## [0.14.3] - 2026-12-29
 
 - Dashboard card 0.13.17 rechecks fresh ring requests when the kiosk wakes

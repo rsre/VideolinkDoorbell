@@ -1,4 +1,4 @@
-const CARD_VERSION = "0.13.17";
+const CARD_VERSION = "0.13.18";
 
 class VideolinkDoorbellCard extends HTMLElement {
   constructor() {
@@ -76,6 +76,7 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._ringEntity = undefined;
     this._lastRingTime = undefined;
     this._handledRing = undefined;
+    this._urlRingHandled = false;
     this._ringDecision = "";
     this._cancelOpeningRing = undefined;
     this._ringContext = undefined;
@@ -258,17 +259,22 @@ class VideolinkDoorbellCard extends HTMLElement {
     document.addEventListener("keydown", this._spaceKeyDown);
     document.addEventListener("keyup", this._spaceKeyUp, true);
     window.addEventListener("blur", this._windowBlurHandler);
+    window.addEventListener("location-changed", this._ringLocationChanged);
+    window.addEventListener("popstate", this._ringLocationChanged);
     window.addEventListener("resize", this._updateKioskHeight);
     window.visualViewport?.addEventListener("resize", this._updateKioskHeight);
   }
 
   disconnectedCallback() {
+    this._urlRingHandled = false;
     this._resetKioskDisplay();
     document.removeEventListener("visibilitychange", this._visibilityHandler);
     document.removeEventListener("keydown", this._traceSpaceCapture, true);
     document.removeEventListener("keydown", this._spaceKeyDown);
     document.removeEventListener("keyup", this._spaceKeyUp, true);
     window.removeEventListener("blur", this._windowBlurHandler);
+    window.removeEventListener("location-changed", this._ringLocationChanged);
+    window.removeEventListener("popstate", this._ringLocationChanged);
     window.removeEventListener("resize", this._updateKioskHeight);
     window.visualViewport?.removeEventListener("resize", this._updateKioskHeight);
     this._traceTalk("Card disconnected; cleaning up talk");
@@ -367,9 +373,27 @@ class VideolinkDoorbellCard extends HTMLElement {
     this._updateDiagnosticsView();
   }
 
+  _ringLocationChanged = () => this._updateKioskRing();
+
   _updateKioskRing() {
-    if (!this._kiosk || !this.isConnected || !this._hass?.states
-      || this._hass.connection?.connected === false) return;
+    if (!this._kiosk || !this.isConnected) return;
+    const location = window.location;
+    const path = (location?.pathname || "") + (location?.search || "");
+    if (path !== this._ringPath) {
+      this._cancelOpeningRing?.();
+      this._ringPath = path;
+      this._urlRingHandled = false;
+      this._urlRingRequested = new URLSearchParams(location?.search).get("ring") === "true";
+    }
+    const urlRing = this._urlRingRequested;
+    if (urlRing && !this._urlRingHandled && !this._cancelOpeningRing) {
+      if (document.hidden) {
+        this._ringStatus("Waiting for the display to wake");
+      } else {
+        this._waitForKioskDisplay();
+      }
+    }
+    if (!this._hass?.states || this._hass.connection?.connected === false) return;
 
     // Both entities share a device even when users rename their entity IDs.
     const { entities, states } = this._hass;
@@ -383,15 +407,24 @@ class VideolinkDoorbellCard extends HTMLElement {
       if (id !== this._ringEntity) {
         this._ringEntity = id;
         this._lastRingTime = undefined;
-        this._stopRing();
+        if (!urlRing) this._stopRing();
       }
     }
-    if (!this._ringEntity) return this._ringStatus("No paired doorbell found. Set ring_entity on this card.");
     const event = states[this._ringEntity];
+    // The URL requests its own chime. Use the current event only as a
+    // baseline for subsequent physical presses, even if HA connects late.
+    if (urlRing && (!this._urlRingHandled || this._lastRingTime === undefined)) {
+      const time = Date.parse(event?.state);
+      if (Number.isFinite(time)) this._lastRingTime = time;
+      else if (event?.state === "unknown") this._lastRingTime = 0;
+      return;
+    }
+    if (!this._ringEntity) return this._ringStatus("No paired doorbell found. Set ring_entity on this card.");
     if (!event || event.state === "unavailable") return this._ringStatus("Waiting for the doorbell entity");
     if (event.state === "unknown") {
       if (!document.hidden) this._lastRingTime ??= 0;
-      return this._ringStatus("No press recorded");
+      if (!urlRing) this._ringStatus("No press recorded");
+      return;
     }
     // HA restores the last event on startup. Only a newer timestamp is a press.
     const time = Date.parse(event.state);
@@ -426,8 +459,7 @@ class VideolinkDoorbellCard extends HTMLElement {
   _matchesOpeningRing(timestamp, time) {
     const params = new URLSearchParams(window.location?.search);
     const requested = this._config.ring_timestamp ?? params.get("ring_timestamp");
-    const matches = requested != null ? requested === timestamp : params.get("ring") === "true";
-    if (!matches) {
+    if (requested !== timestamp) {
       this._ringStatus(requested != null ? "Timestamp mismatch" : "Opened without ring=true");
       return false;
     }
@@ -441,20 +473,28 @@ class VideolinkDoorbellCard extends HTMLElement {
 
   _waitForKioskDisplay(timestamp, time) {
     // Home Assistant may populate the card before its dashboard view is laid out.
+    const play = () => {
+      if (!this.isConnected || document.hidden) return;
+      if (timestamp === undefined) {
+        this._urlRingHandled = true;
+      } else if (this._lastRingTime !== time || !this._matchesOpeningRing(timestamp, time)) {
+        return;
+      }
+      this._playRing(false, timestamp);
+    };
+    if (!window.IntersectionObserver) return play();
     this._ringStatus("Waiting for the card to become visible");
     const observer = new window.IntersectionObserver((entries) => {
       if (this._cancelOpeningRing !== cancel || !entries.some(entry => entry.isIntersecting)) return;
       cancel();
-      if (!this.isConnected || document.hidden || this._lastRingTime !== time
-        || !this._matchesOpeningRing(timestamp, time)) return;
-      this._playRing(false, timestamp);
+      play();
     });
     const cancel = () => {
       observer.disconnect();
       window.clearTimeout(timer);
       this._cancelOpeningRing = undefined;
     };
-    const timer = window.setTimeout(() => {
+    const timer = timestamp === undefined ? undefined : window.setTimeout(() => {
       cancel();
       this._ringStatus("Card did not become visible within 10 seconds");
     }, 10000);
@@ -484,9 +524,8 @@ class VideolinkDoorbellCard extends HTMLElement {
       } catch {
         // Storage may be disabled. Consume the parameter in this history entry.
         const params = new URLSearchParams(window.location?.search);
-        if (params.get("ring") === "true" || params.has("ring_timestamp")) {
+        if (params.has("ring_timestamp")) {
           const url = new URL(window.location.href);
-          if (params.get("ring") === "true") url.searchParams.delete("ring");
           url.searchParams.delete("ring_timestamp");
           window.history.replaceState(window.history.state, "", url);
         }
@@ -532,15 +571,13 @@ class VideolinkDoorbellCard extends HTMLElement {
         throw new Error("Ring sound blocked. Allow audio autoplay in the kiosk browser.");
       }
       this._scheduleRing(context);
-      if (timestamp) {
-        this._rememberRing(timestamp);
-        this._ringStatus("Melody started");
-      }
+      if (timestamp) this._rememberRing(timestamp);
+      if (!fromUserGesture) this._ringStatus("Melody started");
       this._ringNotice = "";
     } catch (error) {
       if (context && this._ringContext !== context) return;
       this._ringNotice = error?.message || "Ring sound could not be played.";
-      if (timestamp) this._ringStatus(this._ringNotice);
+      if (!fromUserGesture) this._ringStatus(this._ringNotice);
       this._stopRing();
     }
     this._updateKioskNotice();

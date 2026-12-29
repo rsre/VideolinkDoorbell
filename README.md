@@ -111,7 +111,7 @@ button_entity: button.open_gate
 button_label: Open gate
 ```
 
-Opening the kiosk starts video without sounding the chime. While the card
+Opening the plain kiosk URL starts video silently. While the card
 is visible, each new doorbell press plays the 10-second melody once. The card
 finds the Doorbell event entity on the camera's device automatically. Keep
 that entity enabled. To choose it manually, set `ring_entity` to its entity ID,
@@ -119,7 +119,7 @@ for example `event.front_doorbell`.
 
 Pressing **Hold to talk** or the configured button stops the melody immediately,
 even if the action later fails. Closing the card or hiding the tab also stops
-the melody. Reopening the dashboard does not replay the last press.
+the melody. Reopening the plain URL does not replay the last press.
 
 If an automation creates a popup **after** a press, pass the event timestamp
 in the popup's card configuration. For example, in the automation's templated
@@ -138,19 +138,17 @@ your doorbell automation. Use `&ring=true` if the URL already has a query.
     value: "https://ha.example.com/kiosk/doorbell?ring=true"
 ```
 
-Keep the plain URL for manual visits. With `?ring=true`, the card checks
-the camera's Doorbell event entity and chimes only for a ring within the
-last 10 seconds. Reloading in the same tab does not replay a press, even if
-the card heard it before navigation. Existing `?ring_timestamp=...` links
-still work. Leave `ring_timestamp` out of the card configuration when using
-the URL.
+Every open or refresh of `?ring=true` plays the 10-second melody once
+when the kiosk card becomes visible, even without a doorbell event.
+You can test this by opening the link directly. Keep the plain URL for
+silent visits. Existing `?ring_timestamp=...` links still check for a
+matching press within 10 seconds and suppress repeats in the same tab.
+If both parameters are present, `ring=true` takes precedence.
 
-If **Play ring** works but an automatic press is silent, set `debug: true`
-on the kiosk card. Press the doorbell and check **Doorbell entity** and
-**Automatic ring** in **Stream diagnostics**. If the entity is missing or
-incorrect, set `ring_entity` to the same `event.*` entity as the automation.
-If the press is outside the 10-second window, check the kiosk clock and
-how long the dashboard takes to open.
+If the kiosk stays silent, enable `debug: true` and check **Automatic ring**
+in **Stream diagnostics**. Allow audio autoplay in the kiosk browser.
+For live presses, check that **Doorbell entity** matches your automation
+and set `ring_entity` explicitly if needed.
 
 The video spans the card's full width, with height determined by the stream's
 native aspect ratio. Under it are two vertically stacked buttons, each at least

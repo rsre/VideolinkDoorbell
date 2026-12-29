@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 CARD_URL = "/videolink_doorbell/videolink-doorbell.js"
 LEGACY_CARD_URL = "/videolink_doorbell/videolink-doorbell-camera-card.js"
 CARD_PATH = Path(__file__).parent / "frontend" / "videolink-doorbell.js"
-CARD_VERSION = "0.13.17"
+CARD_VERSION = "0.13.18"
 
 
 async def async_setup(hass: HomeAssistant) -> None:

@@ -293,7 +293,6 @@ function kioskDoorbell(env, config = {}) {
   const card = env.card();
   card._updateTitle = () => {};
   card.getBoundingClientRect = () => ({ width: 400, height: 600, top: 0, bottom: 600, left: 0, right: 400 });
-  card.setConfig({ entity: "camera.front", card_style: "kiosk", ...config });
   const entities = {
     "camera.front": { device_id: "front" },
     "event.other": { device_id: "back" },
@@ -305,6 +304,7 @@ function kioskDoorbell(env, config = {}) {
     async close() {}
   };
   card._scheduleRing = () => { card.rings += 1; };
+  card.setConfig({ entity: "camera.front", card_style: "kiosk", ...config });
   card.update = (state, event_type = "ring", other = "unknown") => {
     card.hass = { entities, states: {
       "event.renamed": { state, attributes: { device_class: "doorbell", event_type } },
@@ -394,61 +394,67 @@ function kioskUrlEnvironment(t) {
   };
 }
 
-test("ring=true plays only a fresh paired press and remembers later live presses across reloads", (t) => {
+test("ring=true plays once per open regardless of the previous event and keeps listening", (t) => {
   const open = kioskUrlEnvironment(t);
   const url = "?kiosk=1&ring=true";
   const now = new Date().toISOString();
-  const next = new Date(Date.parse(now) + 1000).toISOString();
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString();
   assert.equal(open("?ring=false", now).rings, 0);
-  assert.equal(open(url, "unknown").rings, 0);
-  assert.equal(open(url, "unavailable").rings, 0);
-  assert.equal(open(url, new Date(Date.now() - 15000).toISOString()).rings, 0);
-  assert.equal(open(url, now, "motion").rings, 0);
-  assert.equal(open(url + "&ring_timestamp=invalid", now).rings, 0);
-  assert.equal(open(url, now).rings, 1);
-  const reloaded = open(url, now);
-  assert.equal(reloaded.rings, 0);
-  reloaded.update(next);
-  reloaded.update(next);
-  assert.equal(reloaded.rings, 1);
-  assert.equal(open(url, next).rings, 0);
-});
-
-test("navigation with ring=true does not replay a press heard on the plain dashboard", (t) => {
-  const open = kioskUrlEnvironment(t);
-  const now = new Date().toISOString();
-  const card = open("", "unknown");
+  assert.equal(open(url, "unknown").rings, 1);
+  assert.equal(open(url, "unavailable").rings, 1);
+  assert.equal(open(url, now, "motion").rings, 1);
+  assert.equal(open(url + "&ring_timestamp=invalid", now).rings, 1);
+  const card = open(url, yesterday);
+  assert.equal(card.rings, 1);
+  assert.equal(card._ringDecision, "Melody started");
+  card.update(yesterday);
+  assert.equal(card.rings, 1);
   card.update(now);
-  assert.equal(card.rings, 1);
-  assert.equal(open("?ring=true", now).rings, 0);
+  card.update(now);
+  assert.equal(card.rings, 2);
+  assert.equal(open(url, now).rings, 1);
+  assert.equal(open(url, now).rings, 1);
 });
 
-test("a fresh ring=true request waits for the kiosk display to wake", (t) => {
-  const open = kioskUrlEnvironment(t);
-  const now = new Date().toISOString();
-  document.hidden = true;
-  const card = open("?ring=true", now);
-  assert.equal(card.rings, 0);
-  document.hidden = false;
-  document.dispatchEvent(new Event("visibilitychange"));
+test("ring=true works before Home Assistant or the doorbell entity is available", (t) => {
+  const env = keyboardEnvironment(t);
+  window.location = { search: "?ring=true" };
+  const card = kioskDoorbell(env, { ring_timestamp: "old" });
   assert.equal(card.rings, 1);
-  document.dispatchEvent(new Event("visibilitychange"));
+  const context = card._ringContext;
+  card.hass = { entities: {}, states: {} };
+  card.update(new Date().toISOString());
+  assert.equal(card._ringContext, context);
   assert.equal(card.rings, 1);
-  assert.equal(open("?ring=true", now).rings, 0);
+  window.dispatchEvent(new Event("location-changed"));
+  assert.equal(card.rings, 1);
+  window.location.search = "";
+  window.dispatchEvent(new Event("location-changed"));
+  assert.equal(card.rings, 1);
+  window.location.search = "?ring=true";
+  window.dispatchEvent(new Event("popstate"));
+  assert.equal(card.rings, 2);
+  card.disconnectedCallback();
+  card.connectedCallback();
+  assert.equal(card.rings, 3);
 });
 
-test("the display waking does not replay a stale press or a manual visit", (t) => {
+test("ring=true waits for wake and a plain URL stays silent", (t) => {
   const open = kioskUrlEnvironment(t);
-  for (const [url, age] of [["", 0], ["?ring=true", 20000]]) {
+  const stale = new Date(Date.now() - 60000).toISOString();
+  for (const [url, count] of [["", 0], ["?ring=true", 1]]) {
     document.hidden = true;
-    const card = open(url, new Date(Date.now() - age).toISOString());
+    const card = open(url, stale);
+    assert.equal(card.rings, 0);
     document.hidden = false;
     document.dispatchEvent(new Event("visibilitychange"));
-    assert.equal(card.rings, 0);
+    assert.equal(card.rings, count);
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(card.rings, count);
     card._diagnosticsOutput = {};
     CardUnderTest.prototype._updateDiagnosticsView.call(card);
     assert.match(card._diagnosticsOutput.textContent, /Doorbell entity: event.renamed/);
-    assert.match(card._diagnosticsOutput.textContent, age ? /Outside the 10-second window/ : /Opened without ring=true/);
+    assert.match(card._diagnosticsOutput.textContent, count ? /Melody started/ : /Opened without ring=true/);
   }
 });
 
@@ -507,12 +513,13 @@ test("failed automatic audio does not consume the ring on a subsequent navigatio
   const now = new Date().toISOString();
   card.update(now);
   assert.match(card._ringNotice, /blocked/);
-  assert.equal(open("?ring=true", now).rings, 1);
+  assert.equal(open("?ring_timestamp=" + encodeURIComponent(now), now).rings, 1);
 });
 
 test("doorbell pairing retries if HA supplies event attributes after the registry", (t) => {
   const card = kioskDoorbell(keyboardEnvironment(t));
-  window.location = { search: "?ring=true" };
+  const now = new Date().toISOString();
+  window.location = { search: "?ring_timestamp=" + encodeURIComponent(now) };
   window.sessionStorage = { getItem: () => null, setItem() {} };
   const entities = {
     "camera.front": { device_id: "front" },
@@ -520,12 +527,12 @@ test("doorbell pairing retries if HA supplies event attributes after the registr
   };
   card.hass = { entities, states: {} };
   card.hass = { entities, states: {
-    "event.renamed": { state: new Date().toISOString(), attributes: { device_class: "doorbell", event_type: "ring" } },
+    "event.renamed": { state: now, attributes: { device_class: "doorbell", event_type: "ring" } },
   } };
   assert.equal(card.rings, 1);
 });
 
-test("ring=true is removed on playback when session storage is disabled", (t) => {
+test("ring=true stays in the URL when session storage is disabled", (t) => {
   const env = keyboardEnvironment(t);
   window.location = new URL("https://example.test/doorbell?kiosk=1&ring=true#view");
   window.history = { replaceState: (_, __, url) => { window.location = url; } };
@@ -533,10 +540,10 @@ test("ring=true is removed on playback when session storage is disabled", (t) =>
   const card = kioskDoorbell(env);
   card.update(now);
   assert.equal(card.rings, 1);
-  assert.equal(window.location.href, "https://example.test/doorbell?kiosk=1#view");
+  assert.equal(window.location.href, "https://example.test/doorbell?kiosk=1&ring=true#view");
   const reloaded = kioskDoorbell(env);
   reloaded.update(now);
-  assert.equal(reloaded.rings, 0);
+  assert.equal(reloaded.rings, 1);
 });
 
 test("a kiosk URL accepts only its fresh ring, once per tab, and keeps listening", (t) => {
