@@ -138,9 +138,11 @@ async def test_kiosk_rings_only_on_live_doorbell_presses(hass, entry_runtime, se
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-@pytest.mark.parametrize("parameter", ["ring", "ring_timestamp"])
+@pytest.mark.parametrize(("parameter", "waking"), [
+    ("ring", False), ("ring_timestamp", False), ("ring", True),
+])
 async def test_kiosk_url_plays_triggering_press_once_across_reload(
-    hass, entry_runtime, sections_dashboard, parameter,
+    hass, entry_runtime, sections_dashboard, parameter, waking,
 ):
     entry, _, host = entry_runtime
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -161,9 +163,21 @@ async def test_kiosk_url_plays_triggering_press_once_across_reload(
         page = sections_dashboard
         query = urlencode({parameter: "true" if parameter == "ring" else stamp})
         url = page.url.rsplit("/", 1)[0] + "/doorbell?" + query
+        if waking:
+            await page.add_init_script("""if (!sessionStorage.getItem('displayAwake')) {
+                Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+            }""")
         await page.goto(url)
         card = page.locator("videolink-doorbell")
         await card.evaluate("card => { window.kiosk = card; }", timeout=5000)
+        if waking:
+            await page.wait_for_function("kiosk._ringDecision === 'Waiting for the display to wake'", timeout=5000)
+            assert await page.evaluate("!kiosk._ringContext")
+            await page.evaluate("""() => {
+                sessionStorage.setItem('displayAwake', '1');
+                delete document.hidden;
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""")
         await page.wait_for_function("kiosk._ringContext?.state === 'running'", timeout=5000)
         await page.reload()
         await card.evaluate("card => { window.kiosk = card; }", timeout=5000)

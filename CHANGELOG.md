@@ -2,6 +2,14 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
+## [Unreleased]
+
+- Dashboard card 0.13.17 rechecks fresh ring requests when the kiosk wakes
+  and retries doorbell pairing when Home Assistant supplies event details late.
+  The card allows one second for suspended audio to resume and records a press
+  as played only after the melody starts. Stream diagnostics show the selected
+  doorbell and the reason for a silent automatic ring.
+
 ## [0.14.2] - 2026-12-28
 
 - Dashboard card 0.13.16 supports `?ring=true` for kiosk automations. It checks

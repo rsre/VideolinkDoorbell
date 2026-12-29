@@ -145,6 +145,13 @@ the card heard it before navigation. Existing `?ring_timestamp=...` links
 still work. Leave `ring_timestamp` out of the card configuration when using
 the URL.
 
+If **Play ring** works but an automatic press is silent, set `debug: true`
+on the kiosk card. Press the doorbell and check **Doorbell entity** and
+**Automatic ring** in **Stream diagnostics**. If the entity is missing or
+incorrect, set `ring_entity` to the same `event.*` entity as the automation.
+If the press is outside the 10-second window, check the kiosk clock and
+how long the dashboard takes to open.
+
 The video spans the card's full width, with height determined by the stream's
 native aspect ratio. Under it are two vertically stacked buttons, each at least
 96px tall, anchored to the bottom of the available screen below the Home

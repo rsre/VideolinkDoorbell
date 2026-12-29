@@ -98,7 +98,9 @@ Ring sound errors appear in a red warning bar at the bottom of the video feed.
 
 Set `debug: true` to show a **Play ring** button in **Stream diagnostics**.
 Tap it to test the chime directly, including after automatic audio was blocked.
-Each tap plays the same 10-second melody once.
+Each tap plays the same 10-second melody once. **Doorbell entity** shows which
+event the card watches. **Automatic ring** shows why the card played or skipped
+the latest press. The manual test leaves that diagnostic intact.
 
 ## Maintain the HACS bundle
 

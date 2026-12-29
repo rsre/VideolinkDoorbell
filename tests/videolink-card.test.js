@@ -300,7 +300,11 @@ function kioskDoorbell(env, config = {}) {
     "event.renamed": { device_id: "front" },
   };
   card.rings = 0;
-  card._playRing = () => { card.rings += 1; };
+  window.AudioContext = class {
+    state = "running";
+    async close() {}
+  };
+  card._scheduleRing = () => { card.rings += 1; };
   card.update = (state, event_type = "ring", other = "unknown") => {
     card.hass = { entities, states: {
       "event.renamed": { state, attributes: { device_class: "doorbell", event_type } },
@@ -419,6 +423,108 @@ test("navigation with ring=true does not replay a press heard on the plain dashb
   assert.equal(open("?ring=true", now).rings, 0);
 });
 
+test("a fresh ring=true request waits for the kiosk display to wake", (t) => {
+  const open = kioskUrlEnvironment(t);
+  const now = new Date().toISOString();
+  document.hidden = true;
+  const card = open("?ring=true", now);
+  assert.equal(card.rings, 0);
+  document.hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(card.rings, 1);
+  document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(card.rings, 1);
+  assert.equal(open("?ring=true", now).rings, 0);
+});
+
+test("the display waking does not replay a stale press or a manual visit", (t) => {
+  const open = kioskUrlEnvironment(t);
+  for (const [url, age] of [["", 0], ["?ring=true", 20000]]) {
+    document.hidden = true;
+    const card = open(url, new Date(Date.now() - age).toISOString());
+    document.hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(card.rings, 0);
+    card._diagnosticsOutput = {};
+    CardUnderTest.prototype._updateDiagnosticsView.call(card);
+    assert.match(card._diagnosticsOutput.textContent, /Doorbell entity: event.renamed/);
+    assert.match(card._diagnosticsOutput.textContent, age ? /Outside the 10-second window/ : /Opened without ring=true/);
+  }
+});
+
+test("automatic playback resumes a temporarily suspended audio device once", async (t) => {
+  const env = keyboardEnvironment(t);
+  const card = kioskDoorbell(env);
+  window.AudioContext = class {
+    state = "suspended";
+    async resume() { this.state = "running"; }
+    async close() {}
+  };
+  card.update("unknown");
+  const now = new Date().toISOString();
+  card.update(now);
+  await env.flush();
+  card.update(now);
+  assert.equal(card.rings, 1);
+  assert.equal(card._ringDecision, "Melody started");
+});
+
+test("a pending autoplay request times out and never plays after a later gesture", async (t) => {
+  const env = keyboardEnvironment(t);
+  const card = kioskDoorbell(env);
+  let resume;
+  let expire;
+  window.setTimeout = (callback, delay) => {
+    assert.equal(delay, 1000);
+    expire = callback;
+  };
+  window.AudioContext = class {
+    state = "suspended";
+    async resume() {
+      await new Promise(resolve => { resume = resolve; });
+      this.state = "running";
+    }
+    async close() {}
+  };
+  card.update("unknown");
+  card.update(new Date().toISOString());
+  expire();
+  await env.flush();
+  assert.match(card._ringDecision, /autoplay/);
+  assert.equal(card._ringContext, undefined);
+  resume();
+  await env.flush();
+  assert.equal(card.rings, 0);
+});
+
+test("failed automatic audio does not consume the ring on a subsequent navigation", (t) => {
+  const open = kioskUrlEnvironment(t);
+  const card = open("", "unknown");
+  window.AudioContext = class {
+    state = "suspended";
+    close() { return Promise.resolve(); }
+  };
+  const now = new Date().toISOString();
+  card.update(now);
+  assert.match(card._ringNotice, /blocked/);
+  assert.equal(open("?ring=true", now).rings, 1);
+});
+
+test("doorbell pairing retries if HA supplies event attributes after the registry", (t) => {
+  const card = kioskDoorbell(keyboardEnvironment(t));
+  window.location = { search: "?ring=true" };
+  window.sessionStorage = { getItem: () => null, setItem() {} };
+  const entities = {
+    "camera.front": { device_id: "front" },
+    "event.renamed": { device_id: "front" },
+  };
+  card.hass = { entities, states: {} };
+  card.hass = { entities, states: {
+    "event.renamed": { state: new Date().toISOString(), attributes: { device_class: "doorbell", event_type: "ring" } },
+  } };
+  assert.equal(card.rings, 1);
+});
+
 test("ring=true is removed on playback when session storage is disabled", (t) => {
   const env = keyboardEnvironment(t);
   window.location = new URL("https://example.test/doorbell?kiosk=1&ring=true#view");
@@ -517,7 +623,7 @@ test("manual ring resumes suspended audio on a user gesture and clears the block
     state = "suspended";
     currentTime = 0;
     destination = {};
-    async resume() { resumes += 1; this.state = "running"; }
+    async resume() { if (++resumes === 2) this.state = "running"; }
     createOscillator() {
       const note = { frequency: {}, connect() {}, start() {}, stop() {} };
       notes.push(note);
@@ -532,9 +638,9 @@ test("manual ring resumes suspended audio on a user gesture and clears the block
   card._kioskNotice = {};
   await card._playRing();
   assert.match(card._kioskNotice.textContent, /blocked/);
-  assert.equal(resumes, 0);
-  await card._playRing(true);
   assert.equal(resumes, 1);
+  await card._playRing(true);
+  assert.equal(resumes, 2);
   assert.ok(notes.length > 0);
   assert.equal(card._kioskNotice.textContent, "");
   const count = notes.length;
