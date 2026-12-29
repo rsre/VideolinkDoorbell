@@ -2,7 +2,7 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
-## [Unreleased]
+## [0.14.3] - 2026-12-29
 
 - Dashboard card 0.13.17 rechecks fresh ring requests when the kiosk wakes
   and retries doorbell pairing when Home Assistant supplies event details late.
